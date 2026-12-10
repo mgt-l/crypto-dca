@@ -173,6 +173,8 @@ An entry for a built-in ticker replaces the built-in ID. Trades of coins without
 
 ## Python API
 
+Use this to run a strategy from your own script, for example on a schedule. `check_balances_and_confirm` only checks the trades; `execute_trades` places the orders.
+
 ```python
 from crypto_dca import check_balances_and_confirm, execute_trades
 
@@ -181,7 +183,7 @@ if validated and validated.trades:
     execute_trades(validated_config=validated)
 ```
 
-With `interactive=False` there is no confirmation prompt, so this places orders without asking.
+With `interactive=False` nobody is asked to confirm, and a low balance only logs a warning.
 
 ## Development
 
