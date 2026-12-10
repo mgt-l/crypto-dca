@@ -1,0 +1,47 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "crypto-dca"
+version = "1.0.0"
+description = "Command-line dollar-cost averaging for cryptocurrency exchanges"
+readme = "README.md"
+license = "Apache-2.0"
+authors = [{ name = "Matthew Tucker-Leibetseder" }]
+requires-python = ">=3.13,<3.15"
+dependencies = [
+    "ccxt>=4.0.0",
+    "pyyaml>=6.0",
+    "python-dotenv>=1.2.0",
+    "requests>=2.31.0",
+    "cachetools>=5.0.0",
+]
+
+[project.urls]
+Repository = "https://github.com/mgt-l/crypto-dca"
+Issues = "https://github.com/mgt-l/crypto-dca/issues"
+
+[project.scripts]
+crypto-dca = "crypto_dca.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/crypto_dca"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+dev = [
+    "basedpyright==1.40.2",
+    "types-PyYAML",
+    "types-cachetools",
+    "types-requests",
+]
+
+[tool.basedpyright]
+include = ["src"]
+reportMissingImports = "error"
+reportMissingTypeStubs = "warning"
+reportUnusedVariable = "warning"

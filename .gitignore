@@ -1,0 +1,13 @@
+# Secrets and personal strategies
+.env
+/strategies/
+
+# Python
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.venv*/
+/build/
+/dist/
+
+.DS_Store

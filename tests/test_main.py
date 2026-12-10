@@ -1,0 +1,166 @@
+"""Tests for cli.py — strategy file selection and the CLI entry point."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+import crypto_dca
+from crypto_dca.cli import main, select_strategy_file
+from crypto_dca.core.execution import ValidatedConfig
+
+
+class TestSelectStrategyFile:
+    """Tests for the select_strategy_file() function."""
+
+    @pytest.mark.parametrize("extension", ["yaml", "yml"])
+    @patch("builtins.input", return_value="1")
+    def test_returns_path_of_selected_file(self, mock_input, tmp_path, extension):
+        """A valid number returns the path of that file."""
+        strategy = tmp_path / f"test.{extension}"
+        strategy.write_text("trades: []")
+
+        assert select_strategy_file(str(tmp_path)) == str(strategy)
+
+    @patch("builtins.input", side_effect=["0", "3", "-1", "x", "", "2"])
+    def test_invalid_input_prompts_again(self, mock_input, tmp_path):
+        """Out-of-range and non-numeric input re-prompts until a listed number is given."""
+        (tmp_path / "a.yaml").write_text("trades: []")
+        (tmp_path / "b.yaml").write_text("trades: []")
+
+        assert select_strategy_file(str(tmp_path)) == str(tmp_path / "b.yaml")
+        assert mock_input.call_count == 6
+
+
+def _run_module(cwd: Path, *args: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
+    env = {
+        **os.environ,
+        "PYTHON_DOTENV_DISABLED": "1",
+        "PYTHONPATH": str(Path(crypto_dca.__file__).parents[1]),
+    }
+    return subprocess.run(
+        [sys.executable, "-m", "crypto_dca", *args],
+        cwd=cwd, env=env, input=stdin, capture_output=True, text=True, timeout=60,
+    )
+
+
+class TestModuleEntryPoint:
+    """Tests that run `python -m crypto_dca` as a user would."""
+
+    def test_quiet_lists_sorted_default_directory_and_quits(self, tmp_path):
+        """--quiet still shows the sorted ./strategies files, and 'q' exits successfully."""
+        strategies = tmp_path / "strategies"
+        strategies.mkdir()
+        for name in ("c.yaml", "a.yml", "b.yaml", "notes.txt"):
+            (strategies / name).write_text("trades: []")
+        (strategies / "folder.yaml").mkdir()
+
+        result = _run_module(tmp_path, "--quiet", stdin="q\n")
+
+        assert result.returncode == 0, result.stderr
+        listed = [
+            line.strip() for line in result.stdout.splitlines() if line.startswith("  [")
+        ]
+        assert listed == ["[1] a.yml", "[2] b.yaml", "[3] c.yaml"]
+
+    @pytest.mark.parametrize("exists", [False, True], ids=["missing", "empty"])
+    def test_missing_or_empty_directory_exits_with_error(self, tmp_path, exists):
+        """A directory without strategies fails with a message naming it, even with --quiet."""
+        if exists:
+            (tmp_path / "plans").mkdir()
+
+        result = _run_module(tmp_path, "--quiet", "--strategies-dir", "plans")
+
+        assert result.returncode == 1
+        assert "'plans'" in result.stderr
+        assert "Traceback" not in result.stderr
+
+
+class TestMain:
+    """Tests for the CLI entry point."""
+
+    @pytest.mark.parametrize(
+        "yaml_content, expected_error",
+        [
+            ("- exchange: binance\n", "Expected current format"),
+            ("trades: {}\n", "'trades' must be a list"),
+            *(
+                (
+                    f"config:\n  use_sandbox: {value}\ntrades:\n"
+                    + "  - {exchange: binance, symbol: BTC/USDC, type: limit, side: buy, "
+                    + "amount: 1, price: 1}\n",
+                    "'config.use_sandbox' must be true or false",
+                )
+                for value in ("", "0", '"false"')
+            ),
+            *(
+                (f"config:\n  coingecko_ids: {ids}\ntrades: []\n", error)
+                for ids, error in [
+                    ("[bitcoin]", "'config.coingecko_ids' must be a mapping"),
+                    ("", "'config.coingecko_ids' must be a mapping"),
+                    ("{1: bitcoin}", "Try putting the ticker in quotes"),
+                    ("{' ': bitcoin}", "Try putting the ticker in quotes"),
+                    ("{BTC: 1}", "entry 'BTC' must be a CoinGecko ID"),
+                    ("{BTC: ''}", "entry 'BTC' must be a CoinGecko ID"),
+                    ("{BTC: Bitcoin}", "entry 'BTC' must be a CoinGecko ID"),
+                    ("{BTC: 'bitcoin,ethereum'}", "entry 'BTC' must be a CoinGecko ID"),
+                    ('{BTC: "bitcoin\\n"}', "entry 'BTC' must be a CoinGecko ID"),
+                    ("{btc: bitcoin, BTC: other}", "lists 'BTC' more than once"),
+                ]
+            ),
+        ],
+    )
+    @patch("crypto_dca.core.execution.initialize_exchange")
+    @patch("crypto_dca.cli.execute_trades")
+    @patch("builtins.input", return_value="1")
+    def test_invalid_strategy_exits_cleanly_before_exchange_use(
+        self,
+        mock_input,
+        mock_execute_trades,
+        mock_initialize_exchange,
+        yaml_content,
+        expected_error,
+        tmp_path,
+        monkeypatch,
+        caplog,
+        capsys,
+    ):
+        """Invalid YAML should show an actionable error and exit without recovery or exchange calls."""
+        (tmp_path / "invalid-strategy.yaml").write_text(yaml_content)
+        monkeypatch.setattr("sys.argv", ["crypto-dca", "--strategies-dir", str(tmp_path)])
+
+        with caplog.at_level("ERROR"):
+            with pytest.raises(SystemExit) as exit_info:
+                main()
+
+        assert exit_info.value.code == 1
+        assert "Invalid strategy configuration" in caplog.text
+        assert expected_error in caplog.text
+        assert "Traceback" not in capsys.readouterr().err
+        mock_input.assert_called_once()
+        mock_initialize_exchange.assert_not_called()
+        mock_execute_trades.assert_not_called()
+
+    @patch("crypto_dca.cli.execute_trades")
+    @patch("crypto_dca.cli.check_balances_and_confirm")
+    @patch("builtins.input", return_value="1")
+    def test_executes_confirmed_trades_on_success(
+        self, mock_input, mock_check, mock_execute_trades, monkeypatch, tmp_path
+    ):
+        """A successfully validated strategy should continue through normal execution."""
+        strategy = tmp_path / "strategy.yaml"
+        strategy.write_text("trades: []")
+        monkeypatch.setattr("sys.argv", ["crypto-dca", "--strategies-dir", str(tmp_path)])
+        validated = ValidatedConfig(
+            trades=[{"exchange": "binance"}],
+            use_sandbox=True,
+        )
+        mock_check.return_value = validated
+
+        main()
+
+        mock_check.assert_called_once_with(str(strategy))
+        mock_execute_trades.assert_called_once_with(validated_config=validated)

@@ -1,0 +1,197 @@
+# crypto-dca
+
+`crypto-dca` is a Python package and command-line tool for dollar-cost averaging (DCA) on cryptocurrency exchanges supported by [CCXT](https://github.com/ccxt/ccxt). You describe your trades in YAML files. The tool checks prices and balances, asks for confirmation, and then places the orders.
+
+- **Dynamic sizing:** spend an amount such as `"100 EUR"`, and the tool calculates the coin amount from live prices.
+- **Price protection:** skip a trade when the exchange price is too far from the CoinGecko price.
+- **Maker orders:** use `postOnly` and order-book prices. A rejected `mid_price` order is retried at the best bid or ask.
+
+> **Warning:** This tool places real orders when a strategy sets `use_sandbox: false`. Trading cryptocurrency involves significant risk. Test each strategy in sandbox mode first.
+
+## Installation
+
+Python 3.13 or 3.14 is required.
+
+```bash
+python -m pip install crypto-dca
+```
+
+## Quick start
+
+1. Create a working folder:
+
+   ```text
+   my-dca/
+   ├── .env                # API keys; never share or commit this file
+   ├── requirements.txt    # optional, e.g. crypto-dca==1.0.0
+   └── strategies/
+       └── weekly.yaml
+   ```
+
+2. Add your API keys to `.env` (see [Credentials and settings](#credentials-and-settings)).
+3. Add a strategy file to `strategies/`. The `examples/` folder in the source distribution contains sandbox strategies to start from.
+4. Run the tool from the working folder:
+
+   ```bash
+   crypto-dca
+   ```
+
+   `python -m crypto_dca` does the same.
+
+The tool lists the YAML files in `strategies/`. Enter a number to load a file, or `q` to quit. After the funding check, press Enter or `y` to place the orders, `n` to abort, or `r` to reload the file and check again.
+
+| Option | Description |
+| --- | --- |
+| `--strategies-dir PATH` | Read strategy files from another folder. |
+| `--verbose`, `-v` | Show debug messages. |
+| `--quiet`, `-q` | Hide information messages, including the funding check details. |
+
+## Storing your strategies
+
+Your strategy files show what you trade and how much, so treat them as private.
+
+- **Local folder:** keep the working folder on your computer only. No Git is needed.
+- **Private GitHub repository:** to keep a history or use several computers, create a *private* repository with this `.gitignore`:
+
+  ```text
+  .env
+  .venv/
+  ```
+
+Never commit `.env`, even to a private repository. If a key is ever exposed, delete it on the exchange and create a new one.
+
+## Credentials and settings
+
+Settings come from environment variables or a `.env` file. The tool looks for `.env` in the folder where you run it, and then in each parent folder. Environment variables take precedence over `.env`.
+
+```text
+BINANCE_TESTNET_API_KEY=your_testnet_key
+BINANCE_TESTNET_SECRET=your_testnet_secret
+
+BINANCE_API_KEY=your_key
+BINANCE_SECRET=your_secret
+```
+
+Variable names start with the exchange ID, for example `KRAKEN_API_KEY` for Kraken. Names with `_TESTNET` are used when `use_sandbox` is `true`, except for [Kraken](#kraken-in-sandbox-mode).
+
+Create API keys with permission to read balances and to trade. Never enable withdrawals.
+
+Optional settings:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `COINGECKO_API_KEY` | none | Avoids the 10-second wait after each CoinGecko request. |
+| `TICKER_CACHE_TTL` | `60` | Seconds to reuse ticker prices. |
+| `ORDERBOOK_CACHE_TTL` | `60` | Seconds to reuse order books. |
+| `EXCHANGE_INSTANCE_TTL` | `3600` | Seconds to reuse exchange connections. |
+
+## Strategy files
+
+A strategy file has a `trades` list and an optional `config` section:
+
+```yaml
+config:
+  use_sandbox: true             # true = testnet, false = real trading
+
+trades:
+  - exchange: binance
+    symbol: BTC/USDC
+    type: limit
+    side: buy
+    amount: "100 EUR"           # buy BTC worth 100 EUR
+    price: mid_price            # midpoint between best bid and best ask
+    max_price_deviation: 0.03   # skip if more than 3% above the CoinGecko price
+    params:
+      postOnly: true            # maker orders only
+```
+
+### `config`
+
+| Field | Description |
+| --- | --- |
+| `use_sandbox` | `true` (default) uses testnet credentials and the exchange's sandbox. `false` places real orders. Any other value, including a blank one, is rejected. |
+| `coingecko_ids` | CoinGecko IDs for coins that are not built in. See [CoinGecko IDs](#coingecko-ids). |
+
+With `use_sandbox: true`, the trades of an exchange without testnet credentials or a testnet are skipped, and the reason is shown. Kraken is the only exception: see [Kraken in sandbox mode](#kraken-in-sandbox-mode).
+
+### `trades`
+
+| Field | Description | Examples |
+| --- | --- | --- |
+| `exchange` | CCXT exchange ID. | `binance`, `kraken` |
+| `symbol` | Trading pair as `BASE/QUOTE`. | `BTC/USDC` |
+| `type` | Order type. | `limit`, `market` |
+| `side` | Order side. | `buy`, `sell` |
+| `amount` | Coin amount, or an amount to spend in another currency. | `0.05`, `"0.05 BTC"`, `"100 EUR"` |
+| `price` | Limit price. Not needed for market orders. | `50000`, `best_bid`, `best_ask`, `mid_price` |
+| `max_price_deviation` | Optional limit on how far the exchange price may be from the CoinGecko price, to your disadvantage. | `0.03` (3%) |
+| `params` | Optional CCXT order parameters. | `postOnly: true` |
+
+An amount in another currency is converted with the exchange's own prices where possible, and otherwise with the CoinGecko price.
+
+### Kraken in sandbox mode
+
+Kraken spot has no testnet, but it can check an order without placing it. A sandbox file can therefore mix testnet trades with Kraken checks:
+
+```yaml
+config:
+  use_sandbox: true
+
+trades:
+  - exchange: binance           # placed on the Binance testnet
+    symbol: BTC/USDC
+    type: limit
+    side: buy
+    amount: "100 USDC"
+    price: mid_price
+
+  - exchange: kraken            # checked by Kraken, not placed
+    symbol: BTC/EUR
+    type: limit
+    side: buy
+    amount: "100 EUR"
+    price: best_bid
+    params:
+      validate: true
+```
+
+The checks use your real Kraken keys (`KRAKEN_API_KEY` and `KRAKEN_SECRET`), but nothing is placed on Kraken while `use_sandbox` is `true`. Kraken trades without `validate: true` are skipped. Checked trades may use only the params `validate`, `postOnly` and `timeInForce`.
+
+> **Warning:** With `use_sandbox: false`, a Kraken trade without `validate: true` places a real order. Do not rely on `validate` for other exchanges: they may ignore it and place a real order.
+
+### CoinGecko IDs
+
+CoinGecko identifies coins by ID, not by ticker. BTC, ETH, SOL, BNB, XRP, ADA, DOGE, LINK, USDC and USDT are built in. Add other coins to the strategy file, using the "API ID" from the coin's CoinGecko page:
+
+```yaml
+config:
+  coingecko_ids:
+    AVAX: avalanche-2
+```
+
+An entry for a built-in ticker replaces the built-in ID. Trades of coins without an ID are skipped.
+
+## Python API
+
+```python
+from crypto_dca import check_balances_and_confirm, execute_trades
+
+validated = check_balances_and_confirm("strategies/weekly.yaml", interactive=False)
+if validated and validated.trades:
+    execute_trades(validated_config=validated)
+```
+
+With `interactive=False` there is no confirmation prompt, so this places orders without asking.
+
+## Development
+
+```bash
+python -m pip install -e ".[test,dev]"
+python -m pytest
+```
+
+The tests mock all exchange and CoinGecko requests. They need no API keys.
+
+## License
+
+Licensed under the Apache License, Version 2.0. See `LICENSE` and `NOTICE`. The software is provided without warranty of any kind.

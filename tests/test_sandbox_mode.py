@@ -1,0 +1,398 @@
+"""Tests that sandbox strategies never place an order on a live exchange."""
+
+from unittest.mock import MagicMock, patch
+
+import ccxt
+import pytest
+
+from crypto_dca.cli import main
+from crypto_dca.core import execution
+from crypto_dca.core.exchange_setup import EXCHANGE_INSTANCES, initialize_exchange
+from crypto_dca.core.execution import (
+    ValidatedConfig,
+    check_balances_and_confirm,
+    execute_trades,
+)
+from crypto_dca.core.pricing_engine import TICKER_CACHE
+
+
+def _trade(exchange: str, params: str = "{}", price: str = "50000") -> str:
+    return f"""  - exchange: {exchange}
+    symbol: BTC/USDC
+    type: limit
+    side: buy
+    amount: 0.001
+    price: {price}
+    params: {params}
+"""
+
+
+@pytest.fixture
+def clients(monkeypatch):
+    """Mock CCXT with separate exchange clients, and set fake credentials.
+
+    Binance has testnet and production keys, Kraken and Bitstamp production keys only.
+    """
+    made: dict[str, MagicMock] = {}
+    for name in ("binance", "kraken", "bitstamp"):
+        client = MagicMock(id=name, has={}, markets={})
+        client.fetch_balance.return_value = {"free": {"USDC": 10000.0}}
+        client.amount_to_precision.side_effect = lambda symbol, amount: str(amount)
+        client.price_to_precision.side_effect = lambda symbol, price: str(price)
+        client.fetch_order_book.return_value = {"bids": [[49990.0, 1]], "asks": [[50010.0, 1]]}
+        client.fetch_ticker.return_value = {"last": 50000.0}
+        client.create_order.return_value = {"id": None if name == "kraken" else "order-1"}
+        made[name] = client
+        for key in ("API_KEY", "SECRET"):
+            monkeypatch.setenv(f"{name.upper()}_{key}", f"prod-{key}")
+            monkeypatch.delenv(f"{name.upper()}_TESTNET_{key}", raising=False)
+    for key in ("API_KEY", "SECRET"):
+        monkeypatch.setenv(f"BINANCE_TESTNET_{key}", f"test-{key}")
+    made["kraken"].set_sandbox_mode.side_effect = ccxt.NotSupported("no sandbox URL")
+    made["bitstamp"].set_sandbox_mode.side_effect = ccxt.NotSupported("no sandbox URL")
+
+    with patch("crypto_dca.core.exchange_setup.ccxt") as mock_ccxt:
+        for name, client in made.items():
+            getattr(mock_ccxt, name).return_value = client
+        made["ccxt"] = mock_ccxt
+        yield made
+
+
+@pytest.fixture(params=["cli", "execute_trades"])
+def run(request, tmp_path, monkeypatch, caplog):
+    """Run a strategy through the quiet CLI, or directly without the funding check."""
+
+    def _run(*trades: str, use_sandbox: bool = True) -> None:
+        strategy = tmp_path / "plan.yaml"
+        strategy.write_text(
+            f"config:\n  use_sandbox: {str(use_sandbox).lower()}\ntrades:\n" + "".join(trades)
+        )
+        if request.param == "execute_trades":
+            execute_trades(config_file=str(strategy))
+            return
+        monkeypatch.setattr(
+            "sys.argv", ["crypto-dca", "--quiet", "--strategies-dir", str(tmp_path)]
+        )
+        with patch("builtins.input", side_effect=["1", "y"]):
+            main()
+
+    # Only warnings and errors are shown with --quiet.
+    with caplog.at_level("WARNING"):
+        yield _run
+
+
+def _sent_params(client: MagicMock) -> list[object]:
+    return [call.kwargs["params"] for call in client.create_order.call_args_list]
+
+
+@pytest.mark.parametrize(
+    ("has_testnet_keys", "reason"),
+    [
+        (False, "Missing Testnet credentials for Bitstamp"),
+        (True, "Bitstamp does not support sandbox mode"),
+    ],
+)
+def test_unavailable_sandbox_skips_only_that_exchange(
+    clients, run, monkeypatch, caplog, has_testnet_keys, reason
+):
+    """An exchange without a sandbox is skipped, even with validate and production keys."""
+    if has_testnet_keys:
+        monkeypatch.setenv("BITSTAMP_TESTNET_API_KEY", "test")
+        monkeypatch.setenv("BITSTAMP_TESTNET_SECRET", "test")
+
+    run(_trade("bitstamp", "{validate: true}"), _trade("binance"))
+
+    clients["bitstamp"].create_order.assert_not_called()
+    clients["binance"].create_order.assert_called_once()
+    assert reason in caplog.text
+
+
+def test_mixed_file_trades_on_testnet_and_checks_on_kraken(clients, run):
+    """Binance gets a testnet order, and Kraken a validate request with production keys."""
+    run(
+        _trade("binance", "{postOnly: true}"),
+        _trade("kraken", "{validate: true, postOnly: true}"),
+    )
+
+    assert clients["ccxt"].binance.call_args.args[0]["apiKey"] == "test-API_KEY"
+    clients["binance"].set_sandbox_mode.assert_called_once_with(True)
+    assert _sent_params(clients["binance"]) == [{"postOnly": True}]
+    assert clients["ccxt"].kraken.call_args.args[0]["apiKey"] == "prod-API_KEY"
+    assert _sent_params(clients["kraken"]) == [{"validate": "true", "postOnly": True}]
+
+
+@pytest.mark.parametrize("params", ["", "{validate: false}", "{validate: 'true'}", "[validate]"])
+def test_unvalidated_kraken_trade_is_skipped(clients, run, caplog, params):
+    """Only a boolean true sends a Kraken trade; other trades in the file proceed."""
+    run(
+        _trade("kraken", params),
+        _trade("KRAKEN", "{validate: true}"),
+        _trade("binance"),
+    )
+
+    assert _sent_params(clients["kraken"]) == [{"validate": "true"}]
+    clients["binance"].create_order.assert_called_once()
+    assert "SKIPPED: BTC/USDC on Kraken" in caplog.text
+    assert "'validate: true'" in caplog.text
+
+
+def test_fallback_retry_keeps_validate(clients, run):
+    """The retry of a rejected mid-price order is also only a check."""
+    clients["kraken"].create_order.side_effect = [ccxt.ExchangeError("post only"), {"id": None}]
+
+    run(_trade("kraken", "{validate: true, postOnly: true}", price="mid_price"))
+
+    assert [
+        (call.kwargs["price"], call.kwargs["params"]["validate"])
+        for call in clients["kraken"].create_order.call_args_list
+    ] == [(50000.0, "true"), (49990.0, "true")]
+
+
+@pytest.mark.parametrize(
+    ("price", "errors", "message"),
+    [
+        (
+            "mid_price",
+            [ccxt.ExchangeError("post only"), ccxt.NetworkError("timeout")],
+            "status of the BUY BTC/USDC order is unknown. Check the exchange",
+        ),
+        (
+            "mid_price",
+            [ccxt.ExchangeError("post only"), RuntimeError("bad response")],
+            "Unexpected error executing trade for BTC/USDC. Check the exchange",
+        ),
+        (
+            "mid_price",
+            [ccxt.BadResponse("unreadable reply")],
+            "status of the BUY BTC/USDC order is unknown. Check the exchange",
+        ),
+        (
+            "50000",
+            [RuntimeError("bad response")],
+            "Unexpected error executing trade for BTC/USDC. Check the exchange",
+        ),
+    ],
+    ids=["network-error-on-retry", "unexpected-error-on-retry", "unreadable-reply", "unexpected-error"],
+)
+def test_uncertain_order_outcome_is_not_reported_as_skipped(
+    clients, run, caplog, price, errors, message
+):
+    """An order that may have been placed is reported as such and not sent again."""
+    clients["binance"].create_order.side_effect = errors
+
+    run(_trade("binance", "{postOnly: true}", price=price))
+
+    assert clients["binance"].create_order.call_count == len(errors)
+    assert message in caplog.text
+    assert "SKIPPED" not in caplog.text
+    assert "also failed" not in caplog.text
+
+
+def test_kraken_without_production_keys_is_skipped(clients, run, monkeypatch, caplog):
+    """Kraken testnet variables are not used in place of production keys."""
+    for key in ("API_KEY", "SECRET"):
+        monkeypatch.delenv(f"KRAKEN_{key}")
+        monkeypatch.setenv(f"KRAKEN_TESTNET_{key}", "test")
+
+    run(_trade("kraken", "{validate: true}"), _trade("binance"))
+
+    clients["ccxt"].kraken.assert_not_called()
+    clients["binance"].create_order.assert_called_once()
+    assert "Missing Production credentials for Kraken" in caplog.text
+
+
+def test_order_boundary_refuses_unvalidated_kraken_orders(clients, monkeypatch):
+    """The last check before an order holds even if the earlier trade filter fails."""
+    monkeypatch.setattr(execution, "_drop_unvalidated_trades", lambda trades, _: trades)
+    trade = {
+        "exchange": "kraken",
+        "symbol": "BTC/USDC",
+        "type": "limit",
+        "side": "buy",
+        "amount": 0.001,
+        "price": 50000,
+    }
+
+    execute_trades(validated_config=ValidatedConfig(trades=[trade], use_sandbox=True))
+
+    clients["ccxt"].kraken.assert_called_once()
+    clients["kraken"].create_order.assert_not_called()
+
+
+def test_check_is_not_reported_as_an_order_and_leaves_the_trade_unchanged(
+    clients, tmp_path, caplog
+):
+    """A passed check says that nothing was placed, and can be run again."""
+    strategy = tmp_path / "plan.yaml"
+    strategy.write_text("trades:\n" + _trade("kraken", "{validate: true}"))
+    validated = check_balances_and_confirm(str(strategy), interactive=False)
+    assert validated is not None
+
+    with caplog.at_level("INFO"):
+        execute_trades(validated_config=validated)
+
+    assert validated.trades[0]["params"] == {"validate": True}
+    assert "No order was placed" in caplog.text
+    assert "Order ID" not in caplog.text
+
+
+def test_kraken_production_client_needs_explicit_validate_only(clients):
+    """A plain sandbox request never returns the validate-only production client."""
+    client, _ = initialize_exchange("kraken", use_sandbox=True, validate_only=True)
+    assert client is clients["kraken"]
+
+    assert initialize_exchange("kraken", use_sandbox=True)[0] is None
+    with pytest.raises(ValueError, match="validate_only"):
+        initialize_exchange("binance", use_sandbox=True, validate_only=True)
+    assert len(EXCHANGE_INSTANCES) == 1
+
+
+@pytest.mark.parametrize(
+    ("exchange", "params", "sent"),
+    [
+        ("kraken", "{validate: true}", {"validate": "true"}),
+        ("kraken", "{price: '5%'}", {"price": "5%"}),
+        ("bitstamp", "{validate: true, other: 1}", {"validate": True, "other": 1}),
+    ],
+)
+def test_production_changes_only_the_kraken_validate_flag(
+    clients, run, exchange, params, sent
+):
+    """A production plan uses production keys and encodes validate as Kraken expects."""
+    run(_trade(exchange, params), use_sandbox=False)
+
+    assert getattr(clients["ccxt"], exchange).call_args.args[0]["apiKey"] == "prod-API_KEY"
+    clients[exchange].set_sandbox_mode.assert_not_called()
+    assert _sent_params(clients[exchange]) == [sent]
+
+
+@pytest.mark.parametrize("use_sandbox", [True, False])
+@pytest.mark.parametrize("extra", ["price: '5%'", "trailingPercent: 5"])
+def test_kraken_check_refuses_params_that_change_the_request_format(
+    clients, run, caplog, use_sandbox, extra
+):
+    """Params that make CCXT send JSON would turn the validate flag into a string."""
+    run(
+        _trade("kraken", f"{{validate: true, {extra}}}"),
+        _trade("binance"),
+        use_sandbox=use_sandbox,
+    )
+
+    clients["kraken"].create_order.assert_not_called()
+    clients["binance"].create_order.assert_called_once()
+    assert "SKIPPED" in caplog.text
+    assert f"Remove: {extra.split(':')[0]}" in caplog.text
+
+
+def test_funding_check_drops_unvalidated_kraken_trades(clients, tmp_path, caplog):
+    """The funding check itself warns about and removes a trade that cannot be checked."""
+    strategy = tmp_path / "plan.yaml"
+    strategy.write_text("trades:\n" + _trade("kraken") + _trade("binance"))
+
+    validated = check_balances_and_confirm(str(strategy), interactive=False)
+
+    assert validated is not None
+    assert [trade["exchange"] for trade in validated.trades] == ["binance"]
+    assert any(
+        record.levelname == "WARNING" and "SKIPPED: BTC/USDC on Kraken" in record.message
+        for record in caplog.records
+    )
+
+
+@pytest.mark.parametrize(
+    ("use_sandbox", "expected"),
+    [("true", "Proceed with 2 trades (sandbox)?"), ("false", "Proceed with 2 trades (REAL ORDERS)?")],
+)
+def test_confirmation_says_whether_orders_are_real(clients, tmp_path, use_sandbox, expected):
+    strategy = tmp_path / "plan.yaml"
+    strategy.write_text(
+        f"config:\n  use_sandbox: {use_sandbox}\ntrades:\n" + _trade("binance") * 2
+    )
+
+    with patch("builtins.input", return_value="n") as mock_input:
+        assert check_balances_and_confirm(str(strategy)) is None
+
+    assert expected in mock_input.call_args.args[0]
+
+
+@pytest.mark.parametrize("path", ["cli_reload", "config_file", "validated_config"])
+@pytest.mark.parametrize("ccxt_sets_flag", [True, False], ids=["binance-like", "bitget-like"])
+def test_production_orders_use_no_testnet_prices(
+    clients, tmp_path, monkeypatch, path, ccxt_sets_flag
+):
+    """A production order is sized and priced from the live market after a sandbox run."""
+    live = clients["binance"]
+    live.isSandboxModeEnabled = False
+    testnet = MagicMock(id="binance", has={}, markets={}, isSandboxModeEnabled=False)
+    if ccxt_sets_flag:
+        testnet.set_sandbox_mode.side_effect = lambda enabled: setattr(
+            testnet, "isSandboxModeEnabled", enabled
+        )
+    testnet.fetch_ticker.return_value = {"last": 10000.0}
+    testnet.fetch_order_book.return_value = {"bids": [[9990.0, 1]], "asks": [[10010.0, 1]]}
+    testnet.fetch_balance.return_value = {"free": {"USDC": 10000.0}}
+    testnet.amount_to_precision.side_effect = lambda symbol, amount: str(amount)
+    testnet.price_to_precision.side_effect = lambda symbol, price: str(price)
+    testnet.create_order.return_value = {"id": "testnet-order"}
+    clients["ccxt"].binance.side_effect = lambda config: (
+        testnet if config["apiKey"].startswith("test-") else live
+    )
+    strategy = tmp_path / "plan.yaml"
+
+    def write(use_sandbox: str) -> None:
+        strategy.write_text(
+            f"config:\n  use_sandbox: {use_sandbox}\ntrades:\n"
+            + _trade("binance", price="mid_price").replace("0.001", '"100 USDC"')
+        )
+
+    write("true")
+    if path == "cli_reload":
+        answers = iter(["1", "r", "y"])
+
+        def answer(_prompt: str) -> str:
+            choice = next(answers)
+            if choice == "r":
+                write("false")
+            return choice
+
+        monkeypatch.setattr("sys.argv", ["crypto-dca", "--strategies-dir", str(tmp_path)])
+        with patch("builtins.input", answer):
+            main()
+    elif path == "config_file":
+        execute_trades(config_file=str(strategy))
+        write("false")
+        execute_trades(config_file=str(strategy))
+    else:
+        write("false")
+        production = check_balances_and_confirm(str(strategy), interactive=False)
+        # The production price expires before the sandbox plan is checked.
+        TICKER_CACHE.clear()
+        write("true")
+        check_balances_and_confirm(str(strategy), interactive=False)
+        execute_trades(validated_config=production)
+
+    testnet.fetch_ticker.assert_called()
+    live.create_order.assert_called_once()
+    assert live.create_order.call_args.kwargs["amount"] == pytest.approx(0.002)
+    assert live.create_order.call_args.kwargs["price"] == 50000.0
+
+
+@pytest.mark.parametrize("batched", [True, False])
+def test_execution_reuses_the_price_from_the_funding_check(clients, tmp_path, batched):
+    """Orders are sized from the price that the user confirmed, without another request."""
+    binance = clients["binance"]
+    if batched:
+        binance.has = {"fetchTickers": True}
+        fetch = binance.fetch_tickers
+        fetch.side_effect = [{"BTC/USDC": {"last": 50000.0}}, {"BTC/USDC": {"last": 10000.0}}]
+    else:
+        fetch = binance.fetch_ticker
+        fetch.side_effect = [{"last": 50000.0}, {"last": 10000.0}]
+    strategy = tmp_path / "plan.yaml"
+    strategy.write_text("trades:\n" + _trade("binance").replace("0.001", '"100 USDC"'))
+
+    validated = check_balances_and_confirm(str(strategy), interactive=False)
+    execute_trades(validated_config=validated)
+
+    fetch.assert_called_once()
+    assert binance.create_order.call_args.kwargs["amount"] == pytest.approx(0.002)

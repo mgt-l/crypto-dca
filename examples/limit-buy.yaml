@@ -1,0 +1,22 @@
+# Buy BTC and ETH with limit orders on the Binance testnet.
+config:
+  use_sandbox: true
+
+trades:
+  - exchange: binance
+    symbol: BTC/USDC
+    type: limit
+    side: buy
+    amount: "100 USDC"          # spend 100 USDC
+    price: mid_price            # midpoint between best bid and best ask
+    params:
+      postOnly: true            # maker orders only
+
+  - exchange: binance
+    symbol: ETH/USDC
+    type: limit
+    side: buy
+    amount: 0.1                 # buy 0.1 ETH
+    price: best_bid
+    params:
+      postOnly: true

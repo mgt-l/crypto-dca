@@ -1,0 +1,13 @@
+# Trade a coin that is not in the built-in CoinGecko mapping.
+config:
+  use_sandbox: true
+  coingecko_ids:
+    AVAX: avalanche-2           # from https://www.coingecko.com/en/coins/avalanche
+
+trades:
+  - exchange: binance
+    symbol: AVAX/USDT
+    type: market
+    side: buy
+    amount: "100 USDT"
+    max_price_deviation: 0.05   # skip if more than 5% above the CoinGecko price
