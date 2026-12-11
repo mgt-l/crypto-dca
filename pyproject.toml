@@ -10,6 +10,18 @@ readme = "README.md"
 license = "Apache-2.0"
 authors = [{ name = "Matthew Tucker-Leibetseder" }]
 requires-python = ">=3.13,<3.15"
+keywords = [
+    "dca", "dollar-cost-averaging", "cryptocurrency", "crypto", "bitcoin", "ethereum",
+    "trading", "investing", "ccxt", "binance", "kraken", "coinbase", "cli",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Office/Business :: Financial :: Investment",
+]
 dependencies = [
     "ccxt>=4.0.0",
     "pyyaml>=6.0",
