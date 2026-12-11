@@ -12,9 +12,19 @@
 
 Python 3.13 or 3.14 is required.
 
+With pip, ideally in a virtual environment:
+
 ```bash
 python -m pip install crypto-dca
 ```
+
+Or with [uv](https://docs.astral.sh/uv/), which makes the `crypto-dca` command available in every folder and installs Python if needed:
+
+```bash
+uv tool install --python 3.14 crypto-dca
+```
+
+To update, run `python -m pip install --upgrade crypto-dca` or `uv tool upgrade crypto-dca`.
 
 ## Quick start
 
@@ -23,7 +33,6 @@ python -m pip install crypto-dca
    ```text
    my-dca/
    ├── .env                # API keys; never share or commit this file
-   ├── requirements.txt    # optional, e.g. crypto-dca==1.0.0
    └── strategies/
        └── weekly.yaml
    ```
@@ -36,7 +45,7 @@ python -m pip install crypto-dca
    crypto-dca
    ```
 
-   `python -m crypto_dca` does the same.
+   If you installed it with pip, `python -m crypto_dca` does the same.
 
 The tool lists the YAML files in `strategies/`. Enter a number to load a file, or `q` to quit. After the funding check, press Enter or `y` to place the orders, `n` to abort, or `r` to reload the file and check again.
 
