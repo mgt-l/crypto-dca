@@ -6,7 +6,7 @@ money, so prefer refusing an order over guessing. See `README.md` for usage.
 
 ## Setup and checks
 
-Run these before every commit. The package supports Python 3.13 and 3.14.
+Use Python 3.14 in a `.venv` (see "Development" in `README.md`) and run these before every commit. The package supports Python 3.13 and 3.14, and GitHub tests both on every pull request.
 
 ```bash
 python -m pip install -e ".[test,dev]"
@@ -29,6 +29,12 @@ python -m basedpyright
 - Warnings about skipped trades and uncertain orders must stay visible with `--quiet`.
 - Update `README.md` and `examples/` when strategy fields, options or defaults change.
 - Use plain, direct language in documentation, comments and messages.
+
+## Branches and pull requests
+
+- `main` is protected and changes only through pull requests. Create a feature branch before editing files.
+- Do not commit, push, open a pull request or amend commits unless the user asks.
+- In pull requests, summarize the change, the reason for it and how it was tested.
 
 ## Privacy
 
