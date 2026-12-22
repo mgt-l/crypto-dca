@@ -323,7 +323,9 @@ def test_funding_check_drops_unvalidated_kraken_trades(clients, tmp_path, caplog
 
 def test_unreadable_balance_is_reported_with_quiet(clients, tmp_path, caplog):
     """A dropped exchange is reported as a warning, and other exchanges proceed."""
-    clients["kraken"].fetch_balance.side_effect = ccxt.PermissionDenied("key may not read balances")
+    clients["kraken"].fetch_balance.side_effect = ccxt.RequestTimeout(
+        "kraken GET https://example.com/balance?AccessKeyId=fake-key&signature=fake-signature timed out"
+    )
     strategy = tmp_path / "plan.yaml"
     strategy.write_text("trades:\n" + _trade("kraken", "{validate: true}") + _trade("binance"))
 
@@ -333,7 +335,8 @@ def test_unreadable_balance_is_reported_with_quiet(clients, tmp_path, caplog):
     assert validated is not None
     assert [trade["exchange"] for trade in validated.trades] == ["binance"]
     assert "SKIPPED: All trades on Kraken" in caplog.text
-    assert "Failed to fetch balance for Kraken: key may not read balances" in caplog.text
+    assert "for Kraken: kraken GET https://example.com/balance timed out" in caplog.text
+    assert "fake-" not in caplog.text
 
 
 @pytest.mark.parametrize(

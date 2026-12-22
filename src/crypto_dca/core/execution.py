@@ -491,8 +491,10 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                     results.append(f"  {coin}: Needed ~{needed:.4f} | Available: {available:.4f} | {status}")
             except Exception as e:
                 name = exch_id.capitalize()
+                # CCXT errors can contain the request URL, including its signature and API key ID.
+                reason = re.sub(r"\?\S*", "", str(e))
                 results.append(
-                    f"  [-] SKIPPED: All trades on {name}. Failed to fetch balance for {name}: {e}"
+                    f"  [-] SKIPPED: All trades on {name}. Failed to fetch balance for {name}: {reason}"
                 )
                 exch_errors = True
             return exch_id, results, exch_insufficient, exch_errors
