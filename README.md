@@ -4,7 +4,7 @@
 
 - **Dynamic sizing:** spend an amount such as `"100 EUR"`, and the tool calculates the coin amount from live prices.
 - **Price protection:** skip a trade when the exchange price is too far from the CoinGecko price.
-- **Maker orders:** use `postOnly` and order-book prices. A rejected `mid_price` order is retried at the best bid or ask.
+- **Maker orders:** use `postOnly` and order-book prices. If the exchange rejects a `mid_price` order because it would not be a maker order, the tool retries it once at the best bid or ask.
 
 > **Warning:** This tool places real orders when a strategy sets `use_sandbox: false`. Trading cryptocurrency involves significant risk. Test each strategy in sandbox mode first.
 
@@ -135,6 +135,10 @@ With `use_sandbox: true`, the trades of an exchange without testnet credentials 
 | `price` | Limit price. Not needed for market orders. | `50000`, `best_bid`, `best_ask`, `mid_price` |
 | `max_price_deviation` | Optional limit on how far the exchange price may be from the CoinGecko price, to your disadvantage. | `0.03` (3%) |
 | `params` | Optional CCXT order parameters. | `postOnly: true` |
+
+A trade with an invalid value is skipped with a warning, and the other trades continue. `amount` and a numeric `price` must be above zero, and `max_price_deviation` must be zero or more. If you do not want this limit, remove the field instead of leaving it blank.
+
+If an order fails and it is not certain that nothing was placed, the tool shows the error and warns that the order may or may not have been placed. Check the exchange before you run the strategy again. The tool resends an order only after the post-only rejection described at the top. It refuses the CCXT param `maxRetriesOnFailure`, which could place an order twice.
 
 An amount in another currency is converted with the exchange's own prices where possible, and otherwise with the CoinGecko price.
 

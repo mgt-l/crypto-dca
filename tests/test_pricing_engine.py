@@ -64,6 +64,12 @@ class TestCalculateDynamicPrice:
         with pytest.raises(ValueError, match="Unknown dynamic price instruction"):
             calculate_dynamic_price(mock_exchange, "BTC/USDC", "worst_price")
 
+    @pytest.mark.parametrize("price", [True, -1, 0, float("nan")])
+    def test_invalid_fixed_price_raises(self, mock_exchange, price):
+        """Direct callers get the same check as strategy files."""
+        with pytest.raises(ValueError, match="'price' must be a finite number above zero"):
+            calculate_dynamic_price(mock_exchange, "BTC/USDC", price)
+
 
 class TestCalculateDynamicAmount:
     """Tests for the calculate_dynamic_amount() function."""

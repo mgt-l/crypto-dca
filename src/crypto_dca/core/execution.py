@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import NamedTuple, cast
 from crypto_dca.config import COINGECKO_IDS
 from crypto_dca.core.balances import fetch_free_balances
+from crypto_dca.core.errors import error_text
 from crypto_dca.core.exchange_setup import (
     VALIDATE_ONLY_EXCHANGES,
     initialize_exchange,
@@ -23,6 +24,7 @@ from crypto_dca.core.pricing_engine import (
     is_valid_symbol
 )
 from crypto_dca.core.types import CCXTModule, Exchange, Number, Trades
+from crypto_dca.core.validation import check_trade_values
 
 
 ccxt: CCXTModule = cast(
@@ -218,16 +220,23 @@ def _log_exchange_messages(
         logger.log(level, msg)
 
 
-def _error_text(error: Exception) -> str:
-    """Return an error message without the query strings of request URLs.
+# CCXT gives most post-only rejections a general type, so the message must identify them.
+# Coinbase repeats the order in its replies, so a quoted field or value such as "post_only"
+# does not count on its own.
+_POST_ONLY_TERM = r"(?:post[\s_-]?only|limit[\s_-]?maker)"
+_POST_ONLY_REJECTION = re.compile(
+    rf"(?<![\"']){_POST_ONLY_TERM}|{_POST_ONLY_TERM}(?![\"'\\])|would immediately (?:match|execute)",
+    re.IGNORECASE,
+)
 
-    They can contain the request signature and the API key ID.
-    """
-    text = re.sub(r"(https?://[^\s?]+)\?\S*", r"\1", str(error))
-    # For network errors, CCXT gives only the URL, so the type is the actual reason.
-    if isinstance(error, (ccxt.NetworkError, ccxt.ExchangeError)):
-        return f"{type(error).__name__}: {text}"
-    return text
+
+def _is_post_only_rejection(error: Exception) -> bool:
+    """Return whether the exchange refused an order because it would not have been a maker order."""
+    # The request URL can contain "LIMIT_MAKER", so match only the text without it.
+    return isinstance(error, ccxt.OrderImmediatelyFillable) or (
+        isinstance(error, ccxt.ExchangeError)
+        and _POST_ONLY_REJECTION.search(error_text(error)) is not None
+    )
 
 
 def _has_validate_flag(params: object) -> bool:
@@ -235,6 +244,11 @@ def _has_validate_flag(params: object) -> bool:
         isinstance(params, Mapping)
         and cast(Mapping[str, object], params).get('validate') is True
     )
+
+
+def _is_order_check(exchange_id: str, params: object) -> bool:
+    """Return whether the exchange only checks an order with these params."""
+    return exchange_id.lower() in VALIDATE_ONLY_EXCHANGES and _has_validate_flag(params)
 
 
 def _drop_unvalidated_trades(trades: Trades, use_sandbox: bool) -> Trades:
@@ -247,6 +261,21 @@ def _drop_unvalidated_trades(trades: Trades, use_sandbox: bool) -> Trades:
             logger.warning(
                 f"[-] SKIPPED: {trade.get('symbol')} on {name}. {name} has no testnet, so in "
                 + "sandbox mode its trades need 'validate: true' under 'params'."
+            )
+        else:
+            accepted.append(trade)
+    return accepted
+
+
+def _drop_invalid_trades(trades: Trades) -> Trades:
+    """Return the trades without those that have an invalid value, such as a negative amount."""
+    accepted: Trades = []
+    for trade in trades:
+        try:
+            check_trade_values(trade)
+        except ValueError as e:
+            logger.warning(
+                f"[-] SKIPPED: {trade.get('symbol')} on {str(trade.get('exchange')).capitalize()}. {e}"
             )
         else:
             accepted.append(trade)
@@ -277,13 +306,18 @@ def _create_order(
     """Submit an order and return the success message.
 
     Every order goes through here, so that a validate-only exchange never receives one
-    without its validate flag.
+    without its validate flag, and CCXT never sends one twice.
     """
+    # CCXT would resend the order by itself after a timeout, although it may have been placed.
+    # It accepts the option under both names.
+    for name in ("maxRetriesOnFailure", "defaultMaxRetriesOnFailure"):
+        if name in params:
+            raise _OrderRefused(f"The param {name} could place an order more than once. Remove it.")
     validate_only = is_validate_only(exchange_id, use_sandbox)
-    has_validate_flag = _has_validate_flag(params)
-    if validate_only and not has_validate_flag:
+    is_order_check = _is_order_check(exchange_id, params)
+    if validate_only and not is_order_check:
         raise _OrderRefused("Refusing to place a real order in sandbox mode.")
-    if has_validate_flag and exchange_id.lower() in VALIDATE_ONLY_EXCHANGES:
+    if is_order_check:
         unsupported = sorted(str(key) for key in params.keys() - _ORDER_CHECK_PARAMS)
         if unsupported:
             raise _OrderRefused(
@@ -296,11 +330,44 @@ def _create_order(
     order = exchange.create_order(
         symbol=symbol, type=type, side=side, amount=amount, price=price, params=params
     )
-    if validate_only:
+    if is_order_check:
         return "Order check passed. No order was placed."
     order_id = order.get('id')
-    # A production order sent with a validate flag returns no ID.
-    return f"Order ID: {order_id}" if order_id else "The exchange returned no order ID."
+    if order_id:
+        return f"Order ID: {order_id}"
+    # CCXT can turn a blank or unreadable reply into an order without an ID.
+    raise ccxt.BadResponse("The exchange returned no order ID.")
+
+
+def _short_error_text(error: Exception) -> str:
+    # An error page can be long enough to hide the warning.
+    return " ".join(error_text(error).split())[:300]
+
+
+def _report_order_error(
+    error: Exception, exchange_id: str, side: str, symbol: str, params: Mapping[str, object]
+) -> None:
+    """Warn about a failed order without claiming that it was not placed.
+
+    CCXT's error types do not reliably tell a rejection from a timeout.
+    """
+    name = exchange_id.capitalize()
+    order = f"{side.upper()} {symbol}"
+    if isinstance(error, _OrderRefused):
+        logger.warning(f"[-] SKIPPED: {symbol} on {name}. {error}")
+    else:
+        if isinstance(error, ccxt.InsufficientFunds):
+            logger.warning(f"[-] SKIPPED: Insufficient funds for {order} on {name}.")
+        elif _is_order_check(exchange_id, params):
+            logger.warning(f"[-] Order check failed for {order} on {name}. No order was placed.")
+        else:
+            logger.warning(
+                f"[-] The {order} order on {name} may or may not have been placed. "
+                + "Check the exchange before running again."
+            )
+        logger.warning(f"    Details: {_short_error_text(error)}")
+    logger.info("")
+    logger.info("="*45)
 
 
 def check_balances_and_confirm(config_file: str, *, interactive: bool = True) -> ValidatedConfig | None:
@@ -320,7 +387,7 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
         exchanges: dict[str, Exchange | None] = {}
         
         insufficient_funds = False
-        accepted_trades = _drop_unvalidated_trades(trades, use_sandbox)
+        accepted_trades = _drop_invalid_trades(_drop_unvalidated_trades(trades, use_sandbox))
         config_errors = len(accepted_trades) < len(trades)
         trades = accepted_trades
         balance_error_exchanges: set[str] = set()
@@ -353,7 +420,7 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                 except Exception as e:
                     if type == "ticker" and exch_id:
                         _log_exchange_messages(exch_id, exchanges, exch_messages)
-                    logger.warning(f"Prefetch task failed: {e}")
+                    logger.warning(f"Prefetch task failed: {error_text(e)}")
                     continue
 
                 if type == "ticker" and exch_id:
@@ -381,7 +448,7 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                                 logger.info(f"[+] Successfully cached {len(symbols)} price(s) on {exch_id.capitalize()}: {pairs_str}.")
                                 logger.info("")
                 except Exception as e:
-                    logger.warning(f"Prefetch task failed: {e}")
+                    logger.warning(f"Prefetch task failed: {error_text(e)}")
 
         for i, trade in enumerate(trades):
             if i > 0:
@@ -442,7 +509,7 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
             try:
                 amount = calculate_dynamic_amount(exchange, symbol, raw_amount_config, side, max_deviation, coingecko_ids)
             except Exception as e:
-                logger.error(f"[-] Error calculating dynamic amount for {symbol}: {e}")
+                logger.error(f"[-] Error calculating dynamic amount for {symbol}: {error_text(e)}")
                 config_errors = True
                 continue
 
@@ -463,7 +530,7 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                             raise ValueError("the exchange returned no valid last price")
                     except Exception as e:
                         logger.warning(
-                            f"[-] SKIPPED: Could not get the price of {symbol} on {exch_id.capitalize()}: {_error_text(e)}"
+                            f"[-] SKIPPED: Could not get the price of {symbol} on {exch_id.capitalize()}: {error_text(e)}"
                         )
                         config_errors = True
                         continue
@@ -504,7 +571,7 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
             except Exception as e:
                 name = exch_id.capitalize()
                 results.append(
-                    f"  [-] SKIPPED: All trades on {name}. Failed to fetch balance for {name}: {_error_text(e)}"
+                    f"  [-] SKIPPED: All trades on {name}. Failed to fetch balance for {name}: {error_text(e)}"
                 )
                 exch_errors = True
             return exch_id, results, exch_insufficient, exch_errors
@@ -591,7 +658,7 @@ def execute_trades(
     else:
         raise ValueError("Either config_file or validated_config must be provided.")
 
-    trades = _drop_unvalidated_trades(trades, use_sandbox)
+    trades = _drop_invalid_trades(_drop_unvalidated_trades(trades, use_sandbox))
 
     # Batch all price lookups before execution
     cg_requests, ticker_reqs_by_exch = collect_prefetch_requirements(trades)
@@ -623,7 +690,7 @@ def execute_trades(
             except Exception as e:
                 if exch_id:
                     _log_exchange_messages(exch_id, exchanges, exch_messages)
-                logger.warning(f"[-] Warning: Prefetch task failed: {e}")
+                logger.warning(f"[-] Warning: Prefetch task failed: {error_text(e)}")
             else:
                 if exch_id:
                     _log_exchange_messages(exch_id, exchanges, exch_messages)
@@ -682,7 +749,7 @@ def execute_trades(
         try:
             amount = calculate_dynamic_amount(exchange, symbol, raw_amount_config, side, max_deviation, coingecko_ids)
         except Exception as e:
-            logger.error(f"[-] Error calculating dynamic amount for {symbol}: {e}")
+            logger.error(f"[-] Error calculating dynamic amount for {symbol}: {error_text(e)}")
             logger.info("")
             logger.info("="*45)
             continue
@@ -693,7 +760,7 @@ def execute_trades(
                 logger.info("")
                 final_price = calculate_dynamic_price(exchange, symbol, raw_price)
             except Exception as e:
-                logger.error(f"[-] Error calculating dynamic price for {symbol}: {e}")
+                logger.error(f"[-] Error calculating dynamic price for {symbol}: {error_text(e)}")
                 logger.info("")
                 logger.info("="*45)
                 continue
@@ -704,10 +771,6 @@ def execute_trades(
             logger.info("")
             logger.info(f"[*] Target Price: {final_price}")
 
-        unknown_status = (
-            f"[-] No clear reply from {exchange_id.capitalize()}: the status of the {side.upper()} {symbol} "
-            + "order is unknown. Check the exchange before running again."
-        )
         try:
             outcome = _create_order(
                 exchange,
@@ -723,81 +786,48 @@ def execute_trades(
             logger.info(f"[+] Success! {outcome}")
             logger.info("")
             logger.info("="*45)
-            
-        except ccxt.InsufficientFunds as e:
-            logger.warning(f"[-] SKIPPED: Insufficient funds for {side.upper()} {amount} {symbol} on {exchange_id.capitalize()}.")
-            logger.info("")
-            logger.info("="*45)
-
-        # Older CCXT versions derive BadResponse from ExchangeError, which would be retried below.
-        except (ccxt.NetworkError, ccxt.BadResponse):
-            logger.warning(unknown_status)
-            logger.info("")
-            logger.info("="*45)
-            
-        except ccxt.ExchangeError as e:
-            # mid_price + postOnly rejection → fallback to maker-friendly price
-            if raw_price == "mid_price" and params.get('postOnly'):
-                logger.info("")
-                logger.warning(f"[-] Mid-price order rejected. Initiating fallback...")
-                
-                # best_bid/best_ask ensures the order sits on the book as a maker
-                fallback_instruction = "best_bid" if side == "buy" else "best_ask"
-                
-                try:
-                    logger.info("")
-                    fallback_price = calculate_dynamic_price(exchange, symbol, fallback_instruction)
-                    logger.info("")
-                    logger.info(f"[*] Retrying {side.upper()} at {fallback_instruction} ({fallback_price})...")
-                    
-                    outcome = _create_order(
-                        exchange,
-                        exchange_id,
-                        use_sandbox,
-                        symbol=symbol,
-                        type=order_type,
-                        side=side,
-                        amount=amount,
-                        price=fallback_price,
-                        params=params,
-                    )
-                    logger.info(f"[+] Success on fallback! {outcome}")
-                    logger.info("")
-                    logger.info("="*45)
-                except (ccxt.NetworkError, ccxt.BadResponse):
-                    logger.warning(unknown_status)
-                    logger.info("")
-                    logger.info("="*45)
-                except ccxt.ExchangeError as retry_e:
-                    logger.error(f"[-] Fallback execution also failed for {symbol}: {retry_e}")
-                    logger.info("")
-                    logger.info("="*45)
-                except Exception as retry_e:
-                    # The order may have been sent before the error.
-                    logger.error(
-                        f"[-] Unexpected error executing trade for {symbol}. "
-                        + "Check the exchange before running again."
-                    )
-                    logger.error(f"    Details: {retry_e}")
-                    logger.info("")
-                    logger.info("="*45)
-            else:
-                logger.warning(f"[-] SKIPPED: Exchange rejected the order for {symbol}.")
-                logger.warning(f"    Details: {e}")
-                logger.info("")
-                logger.info("="*45)
-              
-        except _OrderRefused as e:
-            logger.error(f"[-] SKIPPED: {symbol} on {exchange_id.capitalize()}. {e}")
-            logger.info("")
-            logger.info("="*45)
 
         except Exception as e:
-            # The order may have been sent before the error.
-            logger.error(
-                f"[-] Unexpected error executing trade for {symbol}. "
-                + "Check the exchange before running again."
-            )
-            logger.error(f"    Details: {e}")
+            can_retry = raw_price == "mid_price" and params.get('postOnly') and _is_post_only_rejection(e)
+            if not can_retry:
+                _report_order_error(e, exchange_id, side, symbol, params)
+                continue
+
+            # mid_price + postOnly rejection → fallback to maker-friendly price
             logger.info("")
-            logger.info("="*45)
+            logger.warning("[-] Mid-price order rejected. Initiating fallback...")
+            logger.warning(f"    Details: {_short_error_text(e)}")
+
+            # best_bid/best_ask ensures the order sits on the book as a maker
+            fallback_instruction = "best_bid" if side == "buy" else "best_ask"
+            try:
+                logger.info("")
+                fallback_price = calculate_dynamic_price(exchange, symbol, fallback_instruction)
+            except Exception as price_e:
+                logger.warning(
+                    f"[-] SKIPPED: Could not get the {fallback_instruction} price to retry {symbol}: "
+                    + error_text(price_e)
+                )
+                logger.info("")
+                logger.info("="*45)
+                continue
+
+            try:
+                logger.info("")
+                logger.info(f"[*] Retrying {side.upper()} at {fallback_instruction} ({fallback_price})...")
+                outcome = _create_order(
+                    exchange,
+                    exchange_id,
+                    use_sandbox,
+                    symbol=symbol,
+                    type=order_type,
+                    side=side,
+                    amount=amount,
+                    price=fallback_price,
+                    params=params,
+                )
+                logger.info(f"[+] Success on fallback! {outcome}")
+                logger.info("")
+                logger.info("="*45)
+            except Exception as retry_e:
+                _report_order_error(retry_e, exchange_id, side, symbol, params)

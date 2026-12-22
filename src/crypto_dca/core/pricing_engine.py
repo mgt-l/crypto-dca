@@ -7,7 +7,9 @@ from collections.abc import Mapping
 from typing import cast
 from crypto_dca.config import COINGECKO_IDS, TICKER_CACHE_TTL, ORDERBOOK_CACHE_TTL
 from cachetools import cached, TTLCache
+from crypto_dca.core.errors import error_text
 from crypto_dca.core.types import Exchange, Number, Ticker
+from crypto_dca.core.validation import check_price, parse_amount, parse_max_deviation
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +142,7 @@ def prefetch_tickers(exchange: Exchange, symbols: list[str]) -> tuple[list[str],
         warning_parts: list[str] = []
         if all_failed:
             warning_parts.append(f"{len(all_failed)} symbol(s) not available: {', '.join(sorted(all_failed))}")
-        warning_parts.append(f"Batch fetch failed: {e}")
+        warning_parts.append(f"Batch fetch failed: {error_text(e)}")
         return [], ", ".join(warning_parts)
 
 def _order_book_cache_key(exchange: Exchange, symbol: str, limit: int = 5) -> str:
@@ -324,6 +326,7 @@ def get_coingecko_price(
 
 def calculate_dynamic_price(exchange: Exchange, symbol: str, price_config: object) -> Number:
     """Fetches the order book and calculates a dynamic price."""
+    check_price(price_config)
     # Static prices don't need order book lookup
     if isinstance(price_config, (int, float)):
         return price_config
@@ -372,8 +375,8 @@ def calculate_dynamic_amount(
     Calculates the required base amount based on a target fiat/quote spend, 
     or processes a fixed amount, and applies an asymmetrical sanity check against global prices.
     """
-    if amount_config is None:
-        raise ValueError("Missing 'amount' configuration.")
+    target_value, amount_currency = parse_amount(amount_config)
+    deviation_limit = None if max_deviation is None else parse_max_deviation(max_deviation)
 
     # Reject malformed symbols before attempting to parse them
     if not is_valid_symbol(symbol):
@@ -381,36 +384,9 @@ def calculate_dynamic_amount(
 
     base_coin, quote_coin = symbol.split('/')
     
-    # Determine if the amount is fixed (base coin) or dynamic (requires price conversion)
-    target_value: float
-    target_currency: str
-    is_fixed_base_amount = False
-
-    if isinstance(amount_config, (int, float)):
-        target_value = float(cast(Number | str, amount_config))
-        target_currency = base_coin
-        is_fixed_base_amount = True
-    else:
-        # Handle string-encoded fixed amounts (e.g., "0.05")
-        try:
-            target_value = float(cast(Number | str, amount_config))
-            target_currency = base_coin
-            is_fixed_base_amount = True
-        except ValueError:
-            # Parse dynamic amount string (e.g., "100 EUR")
-            try:
-                parts = cast(str, amount_config).strip().split()
-                # Validate format: must be exactly "VALUE CURRENCY"
-                if len(parts) != 2:
-                    raise ValueError("Format must be 'VALUE CURRENCY' (e.g., '100 EUR').")
-                target_value = float(parts[0])
-                target_currency = parts[1].upper()
-            except (IndexError, ValueError) as e:
-                raise ValueError(f"Invalid dynamic amount format: '{amount_config}'. {e}")
-            
-        # Base coin amounts don't need price conversion
-        if target_currency == base_coin:
-            is_fixed_base_amount = True
+    # Base coin amounts don't need price conversion
+    target_currency = amount_currency or base_coin
+    is_fixed_base_amount = target_currency == base_coin
 
     # Price resolution uses a 3-level hierarchy, preferring exchange-native data:
     #   Level 1: Exact pair ticker (e.g., BTC/USDT)
@@ -448,7 +424,7 @@ def calculate_dynamic_amount(
 
     # Asymmetrical sanity check: blocks exchange prices worse than global average,
     # but allows deviations in the user's favor (cheaper buys, more expensive sells)
-    if max_deviation is not None:
+    if deviation_limit is not None:
         exec_ticker = fetch_ticker_cached(exchange, symbol)
 
         # Prioritize mid_price for deviation check if liquidity allows (bid/ask both present and positive)
@@ -474,14 +450,14 @@ def calculate_dynamic_amount(
         # Block only deviations that work against the trade direction
         is_bad_deviation = False
         
-        if side == 'buy' and raw_deviation > float(max_deviation):
+        if side == 'buy' and raw_deviation > deviation_limit:
             is_bad_deviation = True  # Exchange is unfairly expensive
-        elif side == 'sell' and raw_deviation < -float(max_deviation):
+        elif side == 'sell' and raw_deviation < -deviation_limit:
             is_bad_deviation = True  # Exchange is unfairly cheap
             
         if is_bad_deviation:
-            raise Exception(f"Price Protection Triggered! Exchange price for {symbol} deviated against you by {raw_deviation:+.2%} (Max allowed: {float(max_deviation):.2%}).")
-        elif abs(raw_deviation) > float(max_deviation):
+            raise Exception(f"Price Protection Triggered! Exchange price for {symbol} deviated against you by {raw_deviation:+.2%} (Max allowed: {deviation_limit:.2%}).")
+        elif abs(raw_deviation) > deviation_limit:
             # Deviation is in the user's favor — proceed
             logger.info(f"[*] Deviation in favor: Deviation of {raw_deviation:+.2%} works to your advantage for a {side.upper()} order.")
 
