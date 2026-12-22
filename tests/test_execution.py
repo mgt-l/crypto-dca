@@ -1503,7 +1503,7 @@ class TestPrefetchTickers:
 @pytest.mark.parametrize(
     ("ticker", "reason"),
     [
-        ([ccxt.RequestTimeout("timed out")], "timed out"),
+        ([ccxt.RequestTimeout("binance GET /ticker")], "RequestTimeout: binance GET /ticker"),
         ([{"last": None}], "the exchange returned no valid last price"),
         ([{"last": 0.0}], "the exchange returned no valid last price"),
     ],

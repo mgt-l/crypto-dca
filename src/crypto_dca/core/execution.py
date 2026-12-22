@@ -218,6 +218,18 @@ def _log_exchange_messages(
         logger.log(level, msg)
 
 
+def _error_text(error: Exception) -> str:
+    """Return an error message without the query strings of request URLs.
+
+    They can contain the request signature and the API key ID.
+    """
+    text = re.sub(r"(https?://[^\s?]+)\?\S*", r"\1", str(error))
+    # For network errors, CCXT gives only the URL, so the type is the actual reason.
+    if isinstance(error, (ccxt.NetworkError, ccxt.ExchangeError)):
+        return f"{type(error).__name__}: {text}"
+    return text
+
+
 def _has_validate_flag(params: object) -> bool:
     return (
         isinstance(params, Mapping)
@@ -451,7 +463,7 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                             raise ValueError("the exchange returned no valid last price")
                     except Exception as e:
                         logger.warning(
-                            f"[-] SKIPPED: Could not get the price of {symbol} on {exch_id.capitalize()}: {e}"
+                            f"[-] SKIPPED: Could not get the price of {symbol} on {exch_id.capitalize()}: {_error_text(e)}"
                         )
                         config_errors = True
                         continue
@@ -491,10 +503,8 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                     results.append(f"  {coin}: Needed ~{needed:.4f} | Available: {available:.4f} | {status}")
             except Exception as e:
                 name = exch_id.capitalize()
-                # CCXT errors can contain the request URL, including its signature and API key ID.
-                reason = re.sub(r"\?\S*", "", str(e))
                 results.append(
-                    f"  [-] SKIPPED: All trades on {name}. Failed to fetch balance for {name}: {reason}"
+                    f"  [-] SKIPPED: All trades on {name}. Failed to fetch balance for {name}: {_error_text(e)}"
                 )
                 exch_errors = True
             return exch_id, results, exch_insufficient, exch_errors
