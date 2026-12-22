@@ -136,6 +136,28 @@ def test_unvalidated_kraken_trade_is_skipped(clients, run, caplog, params):
     assert "'validate: true'" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "reason"),
+    [
+        ("symbol", "BTC/USDC/X", "Invalid symbol format 'BTC/USDC/X' for Binance"),
+        ("symbol", "123", "Invalid symbol format '123' for Binance"),
+        ("symbol", "", "Invalid symbol format 'None' for Binance"),
+        ("exchange", "", "Invalid or unsupported exchange ID ''"),
+        ("exchange", "123", "Invalid or unsupported exchange ID '123'"),
+        ("exchange", "binanse", "Invalid or unsupported exchange ID 'binanse'"),
+    ],
+)
+def test_malformed_trade_is_skipped_with_a_warning(clients, run, caplog, field, value, reason):
+    """A typo in one trade does not stop the other trades in the file."""
+    default = {"symbol": "BTC/USDC", "exchange": "binance"}[field]
+    malformed = _trade("binance").replace(f"{field}: {default}", f"{field}: {value}")
+
+    run(malformed, _trade("binance"))
+
+    clients["binance"].create_order.assert_called_once()
+    assert f"SKIPPED: {reason}" in caplog.text
+
+
 def test_fallback_retry_keeps_validate(clients, run):
     """The retry of a rejected mid-price order is also only a check."""
     clients["kraken"].create_order.side_effect = [ccxt.ExchangeError("post only"), {"id": None}]

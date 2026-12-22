@@ -131,14 +131,14 @@ def collect_prefetch_requirements(
     ticker_requests: dict[str, set[str]] = {}  # exchange_id -> set(symbols)
 
     for trade in trades:
-        raw_symbol = trade.get('symbol')
-        symbol = cast(str, raw_symbol)
-        if not symbol or '/' not in symbol:
+        # The funding check and execution warn about malformed trades and skip them.
+        symbol = trade.get('symbol')
+        raw_exch_id = trade.get('exchange')
+        if not isinstance(symbol, str) or not is_valid_symbol(symbol):
             continue
-
-        exch_id = cast(str, trade.get('exchange', '')).lower()
-        if not exch_id:
+        if not isinstance(raw_exch_id, str) or not raw_exch_id:
             continue
+        exch_id = raw_exch_id.lower()
 
         raw_side = trade.get('side')
         if not isinstance(raw_side, str) or raw_side.lower() not in ['buy', 'sell']:
@@ -377,7 +377,7 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
             # Reject unsupported or malformed exchange IDs
             raw_exch_id = cast(str | None, trade.get('exchange'))
             if not is_supported_exchange(raw_exch_id):
-                logger.warning(f"[-] Skipped: Invalid or unsupported exchange ID '{(raw_exch_id or '').capitalize()}'.")
+                logger.warning(f"[-] SKIPPED: Invalid or unsupported exchange ID '{raw_exch_id or ''}'.")
                 config_errors = True
                 continue
 
@@ -619,7 +619,7 @@ def execute_trades(
         # Reject unsupported or malformed exchange IDs
         raw_exch_id = trade.get('exchange')
         if not isinstance(raw_exch_id, str) or not is_supported_exchange(raw_exch_id):
-            logger.warning(f"[-] SKIPPED: Invalid or unsupported exchange ID '{(cast(str, raw_exch_id) if raw_exch_id else '').capitalize()}'.")
+            logger.warning(f"[-] SKIPPED: Invalid or unsupported exchange ID '{raw_exch_id or ''}'.")
             continue
 
         exchange_id = raw_exch_id.lower()
