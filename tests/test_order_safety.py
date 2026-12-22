@@ -1,0 +1,369 @@
+"""Tests that unclear replies never repeat an order, and that invalid values never place one."""
+
+import json
+from unittest.mock import MagicMock, patch
+
+import ccxt
+import pytest
+import requests
+
+from crypto_dca.cli import main
+from crypto_dca.core.execution import ValidatedConfig, check_balances_and_confirm, execute_trades
+
+HTML = "<!DOCTYPE HTML><html><title>error page</title></html>"
+KRAKEN_POST_ONLY = (200, '{"error":["EOrder:Post only order"]}')
+KRAKEN_PLACED = (
+    200,
+    '{"error":[],"result":{"descr":{"order":"buy 0.01000000 BTCUSDC @ limit 49990.0"},'
+    + '"txid":["ORDER-1"]}}',
+)
+BINANCE_POST_ONLY = (400, '{"code":-2010,"msg":"Order would immediately match and take."}')
+BINANCE_PLACED = (200, '{"symbol":"BTCUSDC","orderId":1,"status":"NEW"}')
+BYBIT_POST_ONLY = (
+    200, '{"retCode":170218,"retMsg":"The LIMIT-MAKER order is rejected due to invalid price."}'
+)
+BYBIT_PLACED = (200, '{"retCode":0,"retMsg":"OK","result":{"orderId":"ORDER-1"}}')
+COINBASE_PLACED = (200, '{"success":true,"success_response":{"order_id":"ORDER-1"}}')
+
+
+def _coinbase_rejection(reason: str) -> tuple[int, str]:
+    """Coinbase repeats the order in its reply, including the post_only key."""
+    return 200, json.dumps({
+        "success": False,
+        "error_response": {"error": reason, "message": "", "preview_failure_reason": reason},
+        "order_configuration": {"limit_limit_gtc": {"limit_price": "50000", "post_only": True}},
+    })
+
+
+COINBASE_POST_ONLY = _coinbase_rejection("INVALID_LIMIT_PRICE_POST_ONLY")
+POST_ONLY = {
+    "kraken": KRAKEN_POST_ONLY,
+    "binance": BINANCE_POST_ONLY,
+    "bybit": BYBIT_POST_ONLY,
+    "coinbase": COINBASE_POST_ONLY,
+}
+UNCERTAIN = "may or may not have been placed. Check the exchange before running again."
+
+
+def _reply(status: int, body: str) -> requests.Response:
+    response = requests.Response()
+    response.status_code = status
+    response.reason = "Reason"
+    response._content = body.encode()
+    is_json = body.startswith("{")
+    response.headers["Content-Type"] = "application/json" if is_json else "text/html"
+    return response
+
+
+@pytest.fixture
+def send(monkeypatch):
+    """Run one post-only trade through a real CCXT client, and return the number of orders sent."""
+
+    def _send(
+        exchange_id: str, replies: list[tuple[int, str] | Exception], price: object, **params: object
+    ) -> int:
+        client = getattr(ccxt, exchange_id)(
+            {"apiKey": "key", "secret": "c2VjcmV0", "enableRateLimit": False}
+        )
+        # Bybit otherwise looks up the account type first.
+        client.options.update(enableUnifiedMargin=False, enableUnifiedAccount=True)
+        # Older CCXT versions count decimal places for Binance.
+        client.precisionMode = ccxt.TICK_SIZE
+        client.set_markets([{
+            "id": "BTCUSDC", "symbol": "BTC/USDC", "base": "BTC", "quote": "USDC",
+            "baseId": "BTC", "quoteId": "USDC", "type": "spot", "spot": True, "margin": False,
+            "swap": False, "future": False, "option": False, "contract": False, "active": True,
+            "darkpool": False,
+            "precision": {"amount": 1e-8, "price": 0.1},
+            "limits": {"amount": {}, "price": {}, "cost": {}},
+            "info": {"orderTypes": ["LIMIT", "LIMIT_MAKER"]},
+        }])
+        remaining = iter(replies)
+        orders = 0
+
+        def request(method, url, **_kwargs):
+            nonlocal orders
+            if method == "GET" or "/public/" in url:
+                bids, asks = [["49990", "1", 1]], [["50010", "1", 1]]
+                book = {"bids": bids, "asks": asks}
+                kraken_book = {"error": [], "result": {"BTCUSDC": book}}
+                bybit_book = {"retCode": 0, "result": {"b": bids, "a": asks, "ts": 1, "u": 1}}
+                coinbase_book = {"pricebook": {
+                    "bids": [{"price": "49990", "size": "1"}],
+                    "asks": [{"price": "50010", "size": "1"}],
+                    "time": "2026-01-01T00:00:00Z",
+                }}
+                books = {
+                    "kraken": kraken_book, "binance": book, "bybit": bybit_book,
+                    "coinbase": coinbase_book, "mexc": book,
+                }
+                return _reply(200, json.dumps(books[exchange_id]))
+            assert url.split("?")[0].endswith(
+                ("/private/AddOrder", "/api/v3/order", "/v5/order/create", "/brokerage/orders")
+            )
+            orders += 1
+            reply = next(remaining)
+            if isinstance(reply, Exception):
+                raise reply
+            return _reply(*reply)
+
+        # Every request goes through this mock, so nothing reaches the network.
+        monkeypatch.setattr(client, "session", MagicMock(request=request))
+        trade = {
+            "exchange": exchange_id, "symbol": "BTC/USDC", "type": "limit", "side": "buy",
+            "amount": 0.01, "price": price, "params": {"postOnly": True, **params},
+        }
+        with (
+            patch("crypto_dca.core.execution.initialize_exchange", return_value=(client, [])),
+            patch("crypto_dca.core.execution.prefetch_tickers", return_value=([], None)),
+        ):
+            execute_trades(validated_config=ValidatedConfig(trades=[trade], use_sandbox=False))
+        return orders
+
+    return _send
+
+
+UNCLEAR_REPLIES = [
+    pytest.param("kraken", (524, HTML), id="kraken-524"),
+    pytest.param("kraken", (200, '{"error":["EGeneral:Internal error:5"]}'), id="kraken-internal"),
+    pytest.param(
+        "kraken", requests.exceptions.ContentDecodingError("gzip"), id="kraken-undecodable"
+    ),
+    pytest.param("bybit", (200, '{"retCode":10000,"retMsg":"Server Timeout"}'), id="bybit-timeout"),
+]
+
+
+@pytest.mark.parametrize("price", ["mid_price", 50000])
+@pytest.mark.parametrize(
+    ("exchange_id", "reply"),
+    [
+        *UNCLEAR_REPLIES,
+        # The error contains the request URL with type=LIMIT_MAKER.
+        pytest.param("mexc", (524, HTML), id="mexc-524"),
+        pytest.param("mexc", (422, HTML), id="mexc-422"),
+        # These replies mention post-only, but do not refuse the order for it.
+        pytest.param(
+            "kraken", (200, '{"error":["EService:Market in post_only mode"]}'), id="kraken-mode"
+        ),
+        pytest.param(
+            "coinbase", _coinbase_rejection("INVALID_PRICE_PRECISION"), id="coinbase-precision"
+        ),
+        pytest.param(
+            "bybit",
+            (200, '{"retCode":10000,"retMsg":"Server Timeout",'
+                  + '"result":{"type":"LIMIT_MAKER","timeInForce":"PostOnly"}}'),
+            id="bybit-repeated-order",
+        ),
+        pytest.param(
+            "kraken", (200, '{"error":["EOrder:Order minimum not met"]}'), id="kraken-minimum"
+        ),
+    ],
+)
+def test_only_post_only_rejections_are_retried(send, caplog, exchange_id, reply, price):
+    with caplog.at_level("WARNING"):
+        assert send(exchange_id, [reply], price) == 1
+
+    assert UNCERTAIN in caplog.text
+    assert "Details: " in caplog.text
+    assert "SKIPPED" not in caplog.text
+    assert "rejected. Initiating" not in caplog.text
+
+
+@pytest.mark.parametrize(("exchange_id", "reply"), UNCLEAR_REPLIES)
+def test_unclear_reply_to_the_retry_is_uncertain(send, caplog, exchange_id, reply):
+    with caplog.at_level("WARNING"):
+        assert send(exchange_id, [POST_ONLY[exchange_id], reply], "mid_price") == 2
+
+    assert UNCERTAIN in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("exchange_id", "placed"),
+    [
+        ("kraken", KRAKEN_PLACED),
+        ("binance", BINANCE_PLACED),
+        ("bybit", BYBIT_PLACED),
+        ("coinbase", COINBASE_PLACED),
+    ],
+)
+def test_clear_post_only_rejection_is_retried_once(send, caplog, exchange_id, placed):
+    rejection = POST_ONLY[exchange_id]
+    with caplog.at_level("INFO"):
+        assert send(exchange_id, [rejection, placed], "mid_price") == 2
+        assert "Success on fallback!" in caplog.text
+        caplog.clear()
+        assert send(exchange_id, [rejection, rejection], "mid_price") == 2
+
+    assert UNCERTAIN in caplog.text
+
+
+@pytest.mark.parametrize(("price", "post_only"), [(50000, True), ("mid_price", False)])
+def test_only_post_only_mid_price_orders_are_retried(send, price, post_only):
+    """A fixed price is never replaced by a price that the user did not choose."""
+    assert send("kraken", [KRAKEN_POST_ONLY], price, postOnly=post_only) == 1
+
+
+@pytest.mark.parametrize("body", ["", HTML, "{}"], ids=["blank", "html", "empty-json"])
+def test_reply_without_an_order_id_is_not_a_success(send, caplog, body):
+    """The warning is visible with --quiet."""
+    with caplog.at_level("INFO"):
+        assert send("kraken", [(200, body)], "mid_price") == 1
+
+    warnings = [r.message for r in caplog.records if r.levelname in ("WARNING", "ERROR")]
+    assert any(UNCERTAIN in message for message in warnings)
+    assert "Success" not in caplog.text
+    assert "SKIPPED" not in caplog.text
+
+
+@pytest.mark.parametrize("param", ["maxRetriesOnFailure", "defaultMaxRetriesOnFailure"])
+@pytest.mark.parametrize("exchange_id", ["kraken", "binance", "bybit", "coinbase"])
+def test_ccxt_retries_are_refused(send, caplog, exchange_id, param):
+    """With this param, CCXT itself would send the order again after a timeout."""
+    timeouts = [requests.exceptions.ReadTimeout("no reply")] * 3
+
+    with caplog.at_level("WARNING"):
+        assert send(exchange_id, timeouts, 50000, **{param: 2}) == 0
+
+    assert "SKIPPED: BTC/USDC" in caplog.text
+    assert param in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("path", "failing"),
+    [
+        ("cli", "fetch_tickers"),  # execution alone does not log this error
+        *(
+            (path, failing)
+            for path in ("cli", "execute_trades")
+            for failing in ("load_markets", "create_order", "retry")
+        ),
+    ],
+)
+def test_signed_urls_are_not_logged(
+    mock_exchange, tmp_path, monkeypatch, caplog, path, failing
+):
+    """CCXT errors can contain the request signature and the API key ID."""
+    error = ccxt.ExchangeError("mexc POST https://api.test/order?apiKey=ID&signature=SIG 401")
+    if failing == "retry":
+        mock_exchange.create_order.side_effect = [ccxt.InvalidOrder("post only"), error]
+    else:
+        getattr(mock_exchange, failing).side_effect = error
+    mock_exchange.has = {"fetchTickers": failing == "fetch_tickers"}
+    (tmp_path / "plan.yaml").write_text(
+        "trades:\n  - {exchange: binance, symbol: BTC/USDC, type: limit, side: buy, "
+        + "amount: 0.01, price: mid_price, params: {postOnly: true}}\n"
+    )
+    monkeypatch.setattr("sys.argv", ["crypto-dca", "--strategies-dir", str(tmp_path)])
+
+    with (
+        patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])),
+        patch("builtins.input", side_effect=["1", "y"]),
+        caplog.at_level("INFO"),
+    ):
+        if path == "cli":
+            main()
+        else:
+            execute_trades(config_file=str(tmp_path / "plan.yaml"))
+
+    assert "signature" not in caplog.text
+    assert "apiKey" not in caplog.text
+    assert "https://api.test/order" in caplog.text
+
+
+def test_long_reply_is_shortened(send, caplog):
+    with caplog.at_level("WARNING"):
+        send("kraken", [(422, HTML + "x" * 5000)], 50000)
+
+    details = [r.message for r in caplog.records if "Details:" in r.message]
+    assert len(details) == 1
+    assert "422" in details[0]
+    assert len(details[0]) < 400
+
+
+def test_failed_retry_price_is_not_an_unknown_order(mock_exchange, caplog):
+    """The first order was rejected and no second one was sent, so nothing is uncertain."""
+    mock_exchange.create_order.side_effect = ccxt.OrderImmediatelyFillable(
+        "Order would match and take immediately"  # Gate, recognized only by its type
+    )
+    trade = {
+        "exchange": "binance", "symbol": "BTC/USDC", "type": "limit", "side": "buy",
+        "amount": 0.01, "price": "mid_price", "params": {"postOnly": True},
+    }
+    with (
+        patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])),
+        patch("crypto_dca.core.execution.prefetch_tickers", return_value=([], None)),
+        patch(
+            "crypto_dca.core.execution.calculate_dynamic_price",
+            side_effect=[50000.0, ccxt.RequestTimeout("order book")],
+        ),
+        caplog.at_level("WARNING"),
+    ):
+        execute_trades(validated_config=ValidatedConfig(trades=[trade], use_sandbox=False))
+
+    mock_exchange.create_order.assert_called_once()
+    assert "Details: OrderImmediatelyFillable: Order would match and take" in caplog.text
+    assert "SKIPPED: Could not get the best_bid price to retry BTC/USDC" in caplog.text
+    assert "Check the exchange" not in caplog.text
+
+
+INVALID_VALUES = [
+    *(
+        ("amount", value)
+        for value in (
+            "yes", "0", "-1", ".nan", ".inf", "'nan'", "'-1 USDC'", "'inf USDC'", "[1]", "",
+            "1" + "0" * 400,
+        )
+    ),
+    *(("price", value) for value in ("yes", "0", "-1", ".nan", ".inf", "[1]", "1" + "0" * 400)),
+    *(("max_price_deviation", value) for value in ("", "yes", "-0.01", ".nan", ".inf", "3%")),
+    *(("params", value) for value in ("[]", "false", "postOnly")),
+]
+
+
+@pytest.mark.parametrize("path", ["cli", "funding_check", "execute_trades"])
+@pytest.mark.parametrize(
+    ("field", "value"), INVALID_VALUES, ids=[f"{f}={v[:12]}" for f, v in INVALID_VALUES]
+)
+def test_invalid_value_skips_only_that_trade(
+    mock_exchange, tmp_path, monkeypatch, caplog, path, field, value
+):
+    """The warning names the field and is visible with --quiet."""
+    valid = {
+        "exchange": "binance", "symbol": "BTC/USDC", "type": "limit", "side": "buy",
+        "amount": "0.01", "price": "50000",
+    }
+
+    def entry(trade: dict[str, str]) -> str:
+        return "  - " + "\n    ".join(f"{key}: {item}" for key, item in trade.items()) + "\n"
+
+    strategy = tmp_path / "plan.yaml"
+    strategy.write_text(
+        "trades:\n" + entry({**valid, "symbol": "ETH/USDC", field: value}) + entry(valid)
+    )
+    monkeypatch.setattr("sys.argv", ["crypto-dca", "--quiet", "--strategies-dir", str(tmp_path)])
+    mock_exchange.has = {}
+
+    with (
+        patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])),
+        patch(
+            "crypto_dca.core.pricing_engine.HTTP_SESSION.get",
+            side_effect=AssertionError("Unexpected CoinGecko request"),
+        ) as http_get,
+        patch("builtins.input", side_effect=["1", "y"]),
+        caplog.at_level("WARNING"),
+    ):
+        if path == "cli":
+            main()
+        elif path == "execute_trades":
+            execute_trades(config_file=str(strategy))
+        else:
+            validated = check_balances_and_confirm(str(strategy), interactive=False)
+            assert validated is not None
+            assert [trade["symbol"] for trade in validated.trades] == ["BTC/USDC"]
+
+    sent = [call.kwargs["symbol"] for call in mock_exchange.create_order.call_args_list]
+    assert sent == ([] if path == "funding_check" else ["BTC/USDC"])
+    skipped = [r.message for r in caplog.records if "SKIPPED: ETH/USDC on Binance" in r.message]
+    assert len(skipped) == 1
+    assert f"'{field}'" in skipped[0]
+    http_get.assert_not_called()

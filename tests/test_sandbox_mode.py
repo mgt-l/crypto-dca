@@ -7,6 +7,7 @@ import pytest
 
 from crypto_dca.cli import main
 from crypto_dca.core import execution
+from crypto_dca.core.errors import error_text
 from crypto_dca.core.exchange_setup import EXCHANGE_INSTANCES, initialize_exchange
 from crypto_dca.core.execution import (
     ValidatedConfig,
@@ -171,33 +172,17 @@ def test_fallback_retry_keeps_validate(clients, run):
 
 
 @pytest.mark.parametrize(
-    ("price", "errors", "message"),
+    ("price", "errors"),
     [
-        (
-            "mid_price",
-            [ccxt.ExchangeError("post only"), ccxt.NetworkError("timeout")],
-            "status of the BUY BTC/USDC order is unknown. Check the exchange",
-        ),
-        (
-            "mid_price",
-            [ccxt.ExchangeError("post only"), RuntimeError("bad response")],
-            "Unexpected error executing trade for BTC/USDC. Check the exchange",
-        ),
-        (
-            "mid_price",
-            [ccxt.BadResponse("unreadable reply")],
-            "status of the BUY BTC/USDC order is unknown. Check the exchange",
-        ),
-        (
-            "50000",
-            [RuntimeError("bad response")],
-            "Unexpected error executing trade for BTC/USDC. Check the exchange",
-        ),
+        ("mid_price", [ccxt.ExchangeError("post only"), ccxt.NetworkError("timeout")]),
+        ("mid_price", [ccxt.ExchangeError("post only"), RuntimeError("bad response")]),
+        ("mid_price", [ccxt.BadResponse("unreadable reply")]),
+        ("50000", [RuntimeError("bad response")]),
     ],
     ids=["network-error-on-retry", "unexpected-error-on-retry", "unreadable-reply", "unexpected-error"],
 )
 def test_uncertain_order_outcome_is_not_reported_as_skipped(
-    clients, run, caplog, price, errors, message
+    clients, run, caplog, price, errors
 ):
     """An order that may have been placed is reported as such and not sent again."""
     clients["binance"].create_order.side_effect = errors
@@ -205,9 +190,38 @@ def test_uncertain_order_outcome_is_not_reported_as_skipped(
     run(_trade("binance", "{postOnly: true}", price=price))
 
     assert clients["binance"].create_order.call_count == len(errors)
-    assert message in caplog.text
+    assert "may or may not have been placed. Check the exchange" in caplog.text
+    assert f"Details: {error_text(errors[-1])}" in caplog.text
     assert "SKIPPED" not in caplog.text
-    assert "also failed" not in caplog.text
+
+
+@pytest.mark.parametrize("use_sandbox", [True, False])
+@pytest.mark.parametrize(
+    "error", [ccxt.InvalidOrder("Order minimum not met"), ccxt.RequestTimeout("timeout")]
+)
+def test_failed_kraken_check_says_that_nothing_was_placed(
+    clients, run, caplog, use_sandbox, error
+):
+    """There is no order to look for on the exchange."""
+    clients["kraken"].create_order.side_effect = error
+
+    run(_trade("kraken", "{validate: true}"), use_sandbox=use_sandbox)
+
+    assert "Order check failed for BUY BTC/USDC on Kraken. No order was placed." in caplog.text
+    assert f"Details: {error_text(error)}" in caplog.text
+    assert "Check the exchange" not in caplog.text
+
+
+def test_insufficient_funds_on_the_retry_is_skipped(clients, run, caplog):
+    clients["binance"].create_order.side_effect = [
+        ccxt.InvalidOrder("post only"), ccxt.InsufficientFunds("balance too low")
+    ]
+
+    run(_trade("binance", "{postOnly: true}", price="mid_price"))
+
+    assert "SKIPPED: Insufficient funds for BUY BTC/USDC on Binance" in caplog.text
+    assert "Details: InsufficientFunds: balance too low" in caplog.text
+    assert "Check the exchange" not in caplog.text
 
 
 def test_kraken_without_production_keys_is_skipped(clients, run, monkeypatch, caplog):
@@ -278,7 +292,7 @@ def test_kraken_production_client_needs_explicit_validate_only(clients):
     ],
 )
 def test_production_changes_only_the_kraken_validate_flag(
-    clients, run, exchange, params, sent
+    clients, run, caplog, exchange, params, sent
 ):
     """A production plan uses production keys and encodes validate as Kraken expects."""
     run(_trade(exchange, params), use_sandbox=False)
@@ -286,6 +300,10 @@ def test_production_changes_only_the_kraken_validate_flag(
     assert getattr(clients["ccxt"], exchange).call_args.args[0]["apiKey"] == "prod-API_KEY"
     clients[exchange].set_sandbox_mode.assert_not_called()
     assert _sent_params(clients[exchange]) == [sent]
+    # Kraken returns no order ID for a check, but should return one for a real order.
+    is_real_kraken_order = exchange == "kraken" and "validate" not in sent
+    assert ("may or may not have been placed" in caplog.text) is is_real_kraken_order
+    assert "Order check failed" not in caplog.text
 
 
 @pytest.mark.parametrize("use_sandbox", [True, False])

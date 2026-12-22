@@ -56,6 +56,8 @@ class CCXTModule(Protocol):
     exchanges: Iterable[str]
     InsufficientFunds: type[Exception]
     NetworkError: type[Exception]
+    BadResponse: type[Exception]
     ExchangeError: type[Exception]
+    OrderImmediatelyFillable: type[Exception]
 
     def __getattr__(self, name: str) -> Callable[[dict[str, object]], Exchange]: ...

@@ -308,8 +308,8 @@ trades:
                 ccxt.InsufficientFunds,
                 "Not enough USDC",
                 [
-                    "[-] SKIPPED: Insufficient funds for BUY 0.001 BTC/USDC on Binance.",
-                    "[-] SKIPPED: Insufficient funds for BUY 0.001 ETH/USDC on Binance.",
+                    "[-] SKIPPED: Insufficient funds for BUY BTC/USDC on Binance.",
+                    "[-] SKIPPED: Insufficient funds for BUY ETH/USDC on Binance.",
                 ],
                 id="insufficient-funds",
             ),
@@ -317,9 +317,9 @@ trades:
                 ccxt.NetworkError,
                 "Timeout",
                 [
-                    "[-] No clear reply from Binance: the status of the BUY BTC/USDC order is unknown. "
+                    "[-] The BUY BTC/USDC order on Binance may or may not have been placed. "
                     "Check the exchange before running again.",
-                    "[-] No clear reply from Binance: the status of the BUY ETH/USDC order is unknown. "
+                    "[-] The BUY ETH/USDC order on Binance may or may not have been placed. "
                     "Check the exchange before running again.",
                 ],
                 id="network-error",
@@ -387,7 +387,7 @@ trades:
         skipped_messages = [
             record.message
             for record in caplog.records
-            if "SKIPPED:" in record.message or "No clear reply" in record.message
+            if "SKIPPED:" in record.message or "may or may not" in record.message
         ]
         assert skipped_messages == expected_skipped_messages
         assert "Mid-price order rejected" not in caplog.text
@@ -484,9 +484,10 @@ trades:
         assert "[-] Mid-price order rejected. Initiating fallback..." in caplog.text
         if fallback_succeeds:
             assert "[+] Success on fallback! Order ID: fallback-order-456" in caplog.text
-            assert "Fallback execution also failed" not in caplog.text
+            assert "may or may not have been placed" not in caplog.text
         else:
-            assert "[-] Fallback execution also failed for BTC/USDC: fallback unavailable" in caplog.text
+            assert "may or may not have been placed" in caplog.text
+            assert "Details: ExchangeError: fallback unavailable" in caplog.text
             assert "Success on fallback! Order ID:" not in caplog.text
 
     @patch("crypto_dca.core.execution.initialize_exchange")
