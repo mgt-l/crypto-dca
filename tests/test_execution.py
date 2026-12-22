@@ -3,6 +3,7 @@
 import pytest
 from unittest.mock import patch, MagicMock, call
 import ccxt
+from crypto_dca.cli import main
 from crypto_dca.config import COINGECKO_IDS
 from crypto_dca.core.execution import (
     parse_strategy_file,
@@ -1497,3 +1498,47 @@ class TestPrefetchTickers:
         # No warning: deduped to 1 symbol which was fetched successfully
         assert warning is None
         exchange.fetch_tickers.assert_called_once_with(["BTC/USDT"])
+
+
+@pytest.mark.parametrize(
+    ("ticker", "reason"),
+    [
+        ([ccxt.RequestTimeout("binance GET /ticker")], "RequestTimeout: binance GET /ticker"),
+        ([{"last": None}], "the exchange returned no valid last price"),
+        ([{"last": 0.0}], "the exchange returned no valid last price"),
+    ],
+)
+def test_unavailable_price_skips_only_that_trade(tmp_path, monkeypatch, caplog, ticker, reason):
+    """The quiet CLI warns about a buy without a price, and still places the other orders."""
+    clients = {}
+    for name in ("binance", "kraken"):
+        client = MagicMock(id=name, has={}, markets={})
+        client.amount_to_precision.side_effect = lambda symbol, amount: str(amount)
+        client.fetch_balance.return_value = {"free": {"USDC": 1000.0}}
+        client.create_order.return_value = {"id": "order-1"}
+        clients[name] = client
+    clients["binance"].fetch_ticker.side_effect = ticker
+    (tmp_path / "plan.yaml").write_text(
+        """config:
+  use_sandbox: false
+trades:
+  - {exchange: binance, symbol: BTC/USDC, type: limit, side: buy, amount: 0.001, price: mid_price}
+  - {exchange: kraken, symbol: BTC/USDC, type: limit, side: buy, amount: 0.001, price: 50000}
+"""
+    )
+    monkeypatch.setattr("sys.argv", ["crypto-dca", "--quiet", "--strategies-dir", str(tmp_path)])
+
+    with (
+        patch(
+            "crypto_dca.core.execution.initialize_exchange",
+            side_effect=lambda exchange_id, *args, **kwargs: (clients[exchange_id], []),
+        ),
+        patch("builtins.input", side_effect=["1", "y"]) as mock_input,
+        caplog.at_level("WARNING"),
+    ):
+        main()
+
+    assert "Proceed with 1 trade (REAL ORDERS)?" in mock_input.call_args.args[0]
+    clients["binance"].create_order.assert_not_called()
+    clients["kraken"].create_order.assert_called_once()
+    assert f"SKIPPED: Could not get the price of BTC/USDC on Binance: {reason}" in caplog.text

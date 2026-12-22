@@ -131,14 +131,14 @@ def collect_prefetch_requirements(
     ticker_requests: dict[str, set[str]] = {}  # exchange_id -> set(symbols)
 
     for trade in trades:
-        raw_symbol = trade.get('symbol')
-        symbol = cast(str, raw_symbol)
-        if not symbol or '/' not in symbol:
+        # The funding check and execution warn about malformed trades and skip them.
+        symbol = trade.get('symbol')
+        raw_exch_id = trade.get('exchange')
+        if not isinstance(symbol, str) or not is_valid_symbol(symbol):
             continue
-
-        exch_id = cast(str, trade.get('exchange', '')).lower()
-        if not exch_id:
+        if not isinstance(raw_exch_id, str) or not raw_exch_id:
             continue
+        exch_id = raw_exch_id.lower()
 
         raw_side = trade.get('side')
         if not isinstance(raw_side, str) or raw_side.lower() not in ['buy', 'sell']:
@@ -216,6 +216,18 @@ def _log_exchange_messages(
     level = logging.INFO if exchanges.get(exch_id) else logging.WARNING
     for msg in exch_messages.pop(exch_id, []):
         logger.log(level, msg)
+
+
+def _error_text(error: Exception) -> str:
+    """Return an error message without the query strings of request URLs.
+
+    They can contain the request signature and the API key ID.
+    """
+    text = re.sub(r"(https?://[^\s?]+)\?\S*", r"\1", str(error))
+    # For network errors, CCXT gives only the URL, so the type is the actual reason.
+    if isinstance(error, (ccxt.NetworkError, ccxt.ExchangeError)):
+        return f"{type(error).__name__}: {text}"
+    return text
 
 
 def _has_validate_flag(params: object) -> bool:
@@ -377,7 +389,7 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
             # Reject unsupported or malformed exchange IDs
             raw_exch_id = cast(str | None, trade.get('exchange'))
             if not is_supported_exchange(raw_exch_id):
-                logger.warning(f"[-] Skipped: Invalid or unsupported exchange ID '{(raw_exch_id or '').capitalize()}'.")
+                logger.warning(f"[-] SKIPPED: Invalid or unsupported exchange ID '{raw_exch_id or ''}'.")
                 config_errors = True
                 continue
 
@@ -434,9 +446,6 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                 config_errors = True
                 continue
 
-            # If we reached here, the trade passed all pre-execution checks (sanity, config)
-            valid_trades.append(trade)
-
             if side == 'sell':
                 # Sell orders require the base coin
                 requirements[exch_id][base_coin] = requirements[exch_id].get(base_coin, 0.0) + amount
@@ -448,8 +457,16 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                 if is_fixed_price:
                     estimated_price = price_config
                 else:
-                    ticker = fetch_ticker_cached(exchange, symbol)
-                    estimated_price = cast(Number, ticker['last'])
+                    try:
+                        estimated_price = fetch_ticker_cached(exchange, symbol).get('last')
+                        if not isinstance(estimated_price, (int, float)) or not estimated_price > 0:
+                            raise ValueError("the exchange returned no valid last price")
+                    except Exception as e:
+                        logger.warning(
+                            f"[-] SKIPPED: Could not get the price of {symbol} on {exch_id.capitalize()}: {_error_text(e)}"
+                        )
+                        config_errors = True
+                        continue
 
                 buffer = estimate_buy_buffer(
                     exchange,
@@ -460,6 +477,9 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                 )
                 cost: Number = amount * estimated_price * (1 + buffer)
                 requirements[exch_id][quote_coin] = requirements[exch_id].get(quote_coin, 0.0) + cost
+
+            # Only trades that passed every check above are offered for execution
+            valid_trades.append(trade)
 
         if requirements or config_errors:
             logger.info("")
@@ -482,7 +502,10 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                         exch_insufficient = True
                     results.append(f"  {coin}: Needed ~{needed:.4f} | Available: {available:.4f} | {status}")
             except Exception as e:
-                results.append(f"  [-] Failed to fetch balance for {exch_id.capitalize()}: {e}")
+                name = exch_id.capitalize()
+                results.append(
+                    f"  [-] SKIPPED: All trades on {name}. Failed to fetch balance for {name}: {_error_text(e)}"
+                )
                 exch_errors = True
             return exch_id, results, exch_insufficient, exch_errors
 
@@ -493,7 +516,7 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                 logger.info("")
                 logger.info(f"[{eid.capitalize()}]")
                 for line in res_lines:
-                    logger.info(line)
+                    logger.log(logging.WARNING if e_errors else logging.INFO, line)
                 if e_insufficient: insufficient_funds = True
                 if e_errors:
                     config_errors = True
@@ -611,7 +634,7 @@ def execute_trades(
         # Reject unsupported or malformed exchange IDs
         raw_exch_id = trade.get('exchange')
         if not isinstance(raw_exch_id, str) or not is_supported_exchange(raw_exch_id):
-            logger.warning(f"[-] SKIPPED: Invalid or unsupported exchange ID '{(cast(str, raw_exch_id) if raw_exch_id else '').capitalize()}'.")
+            logger.warning(f"[-] SKIPPED: Invalid or unsupported exchange ID '{raw_exch_id or ''}'.")
             continue
 
         exchange_id = raw_exch_id.lower()
