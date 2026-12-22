@@ -321,6 +321,21 @@ def test_funding_check_drops_unvalidated_kraken_trades(clients, tmp_path, caplog
     )
 
 
+def test_unreadable_balance_is_reported_with_quiet(clients, tmp_path, caplog):
+    """A dropped exchange is reported as a warning, and other exchanges proceed."""
+    clients["kraken"].fetch_balance.side_effect = ccxt.PermissionDenied("key may not read balances")
+    strategy = tmp_path / "plan.yaml"
+    strategy.write_text("trades:\n" + _trade("kraken", "{validate: true}") + _trade("binance"))
+
+    with caplog.at_level("WARNING"):
+        validated = check_balances_and_confirm(str(strategy), interactive=False)
+
+    assert validated is not None
+    assert [trade["exchange"] for trade in validated.trades] == ["binance"]
+    assert "SKIPPED: All trades on Kraken" in caplog.text
+    assert "Failed to fetch balance for Kraken: key may not read balances" in caplog.text
+
+
 @pytest.mark.parametrize(
     ("use_sandbox", "expected"),
     [("true", "Proceed with 2 trades (sandbox)?"), ("false", "Proceed with 2 trades (REAL ORDERS)?")],

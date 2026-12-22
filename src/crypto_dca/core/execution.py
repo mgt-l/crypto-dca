@@ -490,7 +490,10 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                         exch_insufficient = True
                     results.append(f"  {coin}: Needed ~{needed:.4f} | Available: {available:.4f} | {status}")
             except Exception as e:
-                results.append(f"  [-] Failed to fetch balance for {exch_id.capitalize()}: {e}")
+                name = exch_id.capitalize()
+                results.append(
+                    f"  [-] SKIPPED: All trades on {name}. Failed to fetch balance for {name}: {e}"
+                )
                 exch_errors = True
             return exch_id, results, exch_insufficient, exch_errors
 
@@ -501,7 +504,7 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                 logger.info("")
                 logger.info(f"[{eid.capitalize()}]")
                 for line in res_lines:
-                    logger.info(line)
+                    logger.log(logging.WARNING if e_errors else logging.INFO, line)
                 if e_insufficient: insufficient_funds = True
                 if e_errors:
                     config_errors = True
