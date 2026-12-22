@@ -138,6 +138,15 @@ With `use_sandbox: true`, the trades of an exchange without testnet credentials 
 
 An amount in another currency is converted with the exchange's own prices where possible, and otherwise with the CoinGecko price.
 
+### Funding check
+
+Before asking for confirmation, the tool compares your free balances with what the trades need. For a buy order, the amount needed is the order value plus:
+
+- **The trading fee** for your account and the pair, as reported by the exchange. Limit orders with `postOnly: true` use the maker fee, all others the taker fee. No fee is added on exchanges that take the fee from the coins you buy, such as Binance.
+- **0.2% for price changes**, unless `price` is a fixed number.
+
+If the exchange does not report a usable fee, 1% is added instead of both. The check never changes the size of an order.
+
 ### Kraken in sandbox mode
 
 Kraken spot has no testnet, but it can check an order without placing it. A sandbox file can therefore mix testnet trades with Kraken checks:
