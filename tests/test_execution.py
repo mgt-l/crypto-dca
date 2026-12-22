@@ -902,6 +902,7 @@ trades:
                 ]
             ),
         ]
+        exchange.fetch_trading_fee.return_value = {"taker": 0.0}
         mock_init.return_value = exchange
 
         with caplog.at_level("INFO"):
@@ -924,6 +925,7 @@ trades:
         exchange = MagicMock()
         exchange.id = "bitstamp"
         exchange.fetch_balance.return_value = {"free": {"EUR": 3.0}}
+        exchange.fetch_trading_fee.return_value = {"taker": 0.0}
         mock_init.return_value = exchange
 
         with caplog.at_level("INFO"):

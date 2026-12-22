@@ -13,6 +13,7 @@ from crypto_dca.core.exchange_setup import (
     is_supported_exchange,
     is_validate_only,
 )
+from crypto_dca.core.fees import estimate_buy_buffer
 from crypto_dca.core.pricing_engine import (
     calculate_dynamic_amount,
     calculate_dynamic_price,
@@ -443,21 +444,21 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
             elif side == 'buy':
                 # Buy orders require the quote coin
                 price_config = trade.get('price')
-                estimated_price = 0.0
-                needs_buffer = False
-                
-                if isinstance(price_config, (int, float)):
+                is_fixed_price = isinstance(price_config, (int, float))
+                if is_fixed_price:
                     estimated_price = price_config
                 else:
                     ticker = fetch_ticker_cached(exchange, symbol)
                     estimated_price = cast(Number, ticker['last'])
-                    needs_buffer = True  # Dynamic prices need slippage/fee buffer
 
-                cost: Number = amount * estimated_price
-                if needs_buffer:
-                    # 1% buffer covers slippage and trading fees
-                    cost *= 1.01
-                    
+                buffer = estimate_buy_buffer(
+                    exchange,
+                    symbol,
+                    cast(str, order_type),
+                    trade.get('params'),
+                    is_fixed_price=is_fixed_price,
+                )
+                cost: Number = amount * estimated_price * (1 + buffer)
                 requirements[exch_id][quote_coin] = requirements[exch_id].get(quote_coin, 0.0) + cost
 
         if requirements or config_errors:
