@@ -196,10 +196,17 @@ With `interactive=False` nobody is asked to confirm, and a low balance only logs
 
 ## Development
 
+Create a virtual environment with Python 3.14 in the repository folder:
+
 ```bash
+python3.14 -m venv .venv
+source .venv/bin/activate
 python -m pip install -e ".[test,dev]"
 python -m pytest
+python -m basedpyright
 ```
+
+While the environment is active, `crypto-dca` runs the code from this repository. Run `deactivate` to leave it.
 
 The tests mock all exchange and CoinGecko requests. They need no API keys.
 
