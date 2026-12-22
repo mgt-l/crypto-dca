@@ -434,9 +434,6 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                 config_errors = True
                 continue
 
-            # If we reached here, the trade passed all pre-execution checks (sanity, config)
-            valid_trades.append(trade)
-
             if side == 'sell':
                 # Sell orders require the base coin
                 requirements[exch_id][base_coin] = requirements[exch_id].get(base_coin, 0.0) + amount
@@ -448,8 +445,16 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                 if is_fixed_price:
                     estimated_price = price_config
                 else:
-                    ticker = fetch_ticker_cached(exchange, symbol)
-                    estimated_price = cast(Number, ticker['last'])
+                    try:
+                        estimated_price = fetch_ticker_cached(exchange, symbol).get('last')
+                        if not isinstance(estimated_price, (int, float)) or not estimated_price > 0:
+                            raise ValueError("the exchange returned no valid last price")
+                    except Exception as e:
+                        logger.warning(
+                            f"[-] SKIPPED: Could not get the price of {symbol} on {exch_id.capitalize()}: {e}"
+                        )
+                        config_errors = True
+                        continue
 
                 buffer = estimate_buy_buffer(
                     exchange,
@@ -460,6 +465,9 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                 )
                 cost: Number = amount * estimated_price * (1 + buffer)
                 requirements[exch_id][quote_coin] = requirements[exch_id].get(quote_coin, 0.0) + cost
+
+            # Only trades that passed every check above are offered for execution
+            valid_trades.append(trade)
 
         if requirements or config_errors:
             logger.info("")
