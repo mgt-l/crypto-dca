@@ -178,7 +178,7 @@ trades:
       validate: true
 ```
 
-The checks use your real Kraken keys (`KRAKEN_API_KEY` and `KRAKEN_SECRET`), but nothing is placed on Kraken while `use_sandbox` is `true`. Kraken trades without `validate: true` are skipped. Checked trades may use only the params `validate`, `postOnly` and `timeInForce`.
+The checks use your real Kraken keys (`KRAKEN_API_KEY` and `KRAKEN_SECRET`), but nothing is placed on Kraken while `use_sandbox` is `true`. Kraken trades without `validate: true` are skipped. Checked trades may use only the params `validate`, `postOnly` and `timeInForce`. A check counts as passed only if Kraken's reply describes the order. Otherwise the tool warns that Kraken did not confirm it.
 
 > **Warning:** With `use_sandbox: false`, a Kraken trade without `validate: true` places a real order. Do not rely on `validate` for other exchanges: they may ignore it and place a real order.
 

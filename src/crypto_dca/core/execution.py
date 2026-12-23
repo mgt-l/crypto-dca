@@ -317,10 +317,25 @@ def _create_order(
     is_order_check = _is_order_check(exchange_id, params)
     if validate_only and not is_order_check:
         raise _OrderRefused("Refusing to place a real order in sandbox mode.")
+def _is_check_confirmed(order: Mapping[str, object]) -> bool:
+    """Return whether the reply contains Kraken's description of the checked order.
+
+    CCXT can turn a blank or unreadable reply into an order without one.
+    """
+    info = order.get('info')
+    descr = cast(Mapping[str, object], info).get('descr') if isinstance(info, Mapping) else None
+    text = cast(Mapping[str, object], descr).get('order') if isinstance(descr, Mapping) else None
+    return isinstance(text, str) and bool(text.strip())
+
+
     if is_order_check:
         unsupported = sorted(str(key) for key in params.keys() - _ORDER_CHECK_PARAMS)
         if unsupported:
             raise _OrderRefused(
+class _CheckReturnedOrder(Exception):
+    """An order check returned an order ID, so a real order may exist."""
+
+
                 f"{exchange_id.capitalize()} order checks support only the params "
                 + f"{', '.join(sorted(_ORDER_CHECK_PARAMS))}. Remove: {', '.join(unsupported)}."
             )
@@ -332,7 +347,6 @@ def _create_order(
     )
     if is_order_check:
         return "Order check passed. No order was placed."
-    order_id = order.get('id')
     if order_id:
         return f"Order ID: {order_id}"
     # CCXT can turn a blank or unreadable reply into an order without an ID.
@@ -358,9 +372,16 @@ def _report_order_error(
     else:
         if isinstance(error, ccxt.InsufficientFunds):
             logger.warning(f"[-] SKIPPED: Insufficient funds for {order} on {name}.")
-        elif _is_order_check(exchange_id, params):
-            logger.warning(f"[-] Order check failed for {order} on {name}. No order was placed.")
+        elif _is_order_check(exchange_id, params) and not isinstance(error, _CheckReturnedOrder):
+            logger.warning(
+                f"[-] {name} did not confirm the order check for {order}. No order was placed."
+            )
+    order_id = order.get('id')
         else:
+        if order_id:
+            raise _CheckReturnedOrder(f"The order check returned the order ID {order_id}.")
+        if not _is_check_confirmed(order):
+            raise ccxt.BadResponse("The reply does not describe the checked order.")
             logger.warning(
                 f"[-] The {order} order on {name} may or may not have been placed. "
                 + "Check the exchange before running again."

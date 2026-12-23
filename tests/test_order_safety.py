@@ -306,6 +306,42 @@ def test_failed_retry_price_is_not_an_unknown_order(mock_exchange, caplog):
     assert "Check the exchange" not in caplog.text
 
 
+KRAKEN_CHECK_PASSED = '{"error":[],"result":{"descr":{"order":"buy 0.01 BTCUSDC @ limit 50000.0"}}}'
+
+
+@pytest.mark.parametrize(
+    ("body", "passed"),
+    [
+        pytest.param(KRAKEN_CHECK_PASSED, True, id="passed"),
+        pytest.param("", False, id="blank"),
+        pytest.param("{}", False, id="empty-json"),
+        pytest.param(HTML, False, id="html"),
+        pytest.param('{"error":[],"result":{"descr":null}}', False, id="no-description"),
+    ],
+)
+def test_order_check_passes_only_if_kraken_describes_the_order(send, caplog, body, passed):
+    """The warning is visible with --quiet, and the check is not repeated."""
+    with caplog.at_level("INFO"):
+        assert send("kraken", [(200, body)], "mid_price", validate=True) == 1
+
+    warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    unconfirmed = "Kraken did not confirm the order check for BUY BTC/USDC. No order was placed."
+    assert any(unconfirmed in message for message in warnings) is not passed
+    assert ("Order check passed. No order was placed." in caplog.text) is passed
+    assert UNCERTAIN not in caplog.text
+
+
+def test_order_check_with_an_order_id_is_uncertain(send, caplog):
+    """Kraken returns an ID only for a real order."""
+    with caplog.at_level("INFO"):
+        assert send("kraken", [KRAKEN_PLACED], "mid_price", validate=True) == 1
+
+    warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert any(UNCERTAIN in message for message in warnings)
+    assert any("ORDER-1" in message for message in warnings)
+    assert "No order was placed" not in caplog.text
+
+
 INVALID_VALUES = [
     *(
         ("amount", value)
