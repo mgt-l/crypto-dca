@@ -32,6 +32,12 @@ python -m basedpyright
 - Update `README.md` and `examples/` when strategy fields, options or defaults change.
 - Use plain, direct language in documentation, comments and messages.
 
+## CCXT problems
+
+- Report CCXT defects to `ccxt/ccxt` instead of adding error handling for them here. Keep a workaround only if the user agrees, and open an issue to remove it later.
+- Include a short script that runs without API keys if possible, its exact output, the cause and the expected behavior. Say so if exchange replies are constructed.
+- Show the user the draft before posting it.
+
 ## Branches and pull requests
 
 - `main` is protected and changes only through pull requests. Create a feature branch before editing files.
