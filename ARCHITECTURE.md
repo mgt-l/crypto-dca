@@ -1,0 +1,84 @@
+# Architecture
+
+`crypto-dca` reads one YAML strategy, checks prices and balances, and places the orders through CCXT. It runs as a single process with no database or scheduler, and its only state is in-memory caches. See `README.md` for usage and strategy fields, `AGENTS.md` for the rules, and `STRUCTURE.md` for where code belongs.
+
+## Layers
+
+```text
+cli.py                      prompts, logging setup, exit codes
+└── core/execution.py       parsing, funding check, order placement
+    ├── exchange_setup.py   CCXT clients, credentials, sandbox mode
+    ├── pricing_engine.py   prices, amounts, price protection, price caches
+    ├── balances.py         free balances for the funding check
+    ├── fees.py             fee and price buffer for the funding check
+    └── validation.py       checks of trade values
+Shared: config.py (settings), core/errors.py (safe messages), core/types.py (types)
+```
+
+Imports point downward. Nothing in `core/` imports `cli.py`.
+
+## Entry Points
+
+- **CLI:** the `crypto-dca` command and `python -m crypto_dca` both call `cli.main`. It selects a file, then calls `check_balances_and_confirm` and `execute_trades`.
+- **Python API:** the names exported by `crypto_dca/__init__.py`. `execute_trades(validated_config=...)` takes the result of the funding check. `execute_trades(config_file=...)` parses the file itself and places orders without a funding check or confirmation.
+
+## Key Abstractions
+
+- `ValidatedConfig`: the accepted trades, the sandbox flag and the CoinGecko mapping, passed from the funding check to execution.
+- `Trade`: a plain dictionary from YAML. Its values stay untrusted until checked.
+- `Exchange` and `CCXTModule`: protocols that describe the parts of untyped CCXT this package uses.
+
+## Order Path
+
+1. `parse_strategy_file` reads the YAML and returns the sandbox flag, trades and CoinGecko mapping.
+2. `_drop_unvalidated_trades` and `_drop_invalid_trades` remove unacceptable trades with a warning.
+3. `collect_prefetch_requirements` lists the prices needed. A thread pool fetches them: one CoinGecko request, and a ticker batch per exchange.
+4. `check_balances_and_confirm` calculates each amount, adds up the needs per exchange and coin, and compares them with free balances. An unreadable balance drops all trades of that exchange. A low balance only warns.
+5. The user confirms, aborts or reloads. Reloading starts again at step 1. `interactive=False` skips the prompt.
+6. `execute_trades` repeats steps 2 and 3, recalculates amounts and limit prices, and sends the orders one at a time in file order through `_create_order`.
+
+## Strategy Validation
+
+An invalid file structure, including a `use_sandbox` value that is not a boolean, raises `ValueError` and stops the whole file. A problem in one trade skips only that trade. `validation.check_trade_values` checks amount, numeric price, deviation limit and params. The loops in `check_balances_and_confirm` and `execute_trades` each check exchange, symbol, side, type and CoinGecko mapping, because either function can be the entry point. Unknown price text is found only when `calculate_dynamic_price` runs during execution.
+
+## Sandbox and Live Modes
+
+`initialize_exchange` selects the credentials and client. If it returns no client, the exchange's trades are skipped.
+
+| Strategy | Keys | Result |
+| --- | --- | --- |
+| `use_sandbox: true` | `<EXCHANGE>_TESTNET_*` | Testnet orders. No client is returned if keys are missing or CCXT cannot enable sandbox mode. |
+| `use_sandbox: true`, exchange in `VALIDATE_ONLY_EXCHANGES` (Kraken) | `<EXCHANGE>_*` | Order checks only. The live account is also read for balances and fees. |
+| `use_sandbox: false` | `<EXCHANGE>_*` | Real orders, except Kraken trades with `validate: true`, which are only checked. |
+
+## Order Safety Enforcement
+
+- **One exit:** `_create_order` contains the only call to CCXT's `create_order`. It raises `_OrderRefused` before sending if the params enable CCXT's own retries, if a sandbox Kraken order lacks `validate: true`, or if an order check has params outside `_ORDER_CHECK_PARAMS`.
+- **Success:** an order needs an ID in the reply. Without one, `_create_order` raises `BadResponse`, and the outcome counts as unknown. Order checks need no ID.
+- **One retry:** `execute_trades` resends only a `mid_price` order with `postOnly` that `_is_post_only_rejection` recognizes as refused. It uses `best_bid` for buys or `best_ask` for sells, once, and also goes through `_create_order`.
+- **Unknown outcome:** `_report_order_error` says that nothing was placed only for local refusals, insufficient funds and failed order checks. Every other error warns that the order may have been placed, because CCXT error types do not reliably separate rejections from timeouts.
+
+## Pricing and Sizing
+
+`calculate_dynamic_amount` converts a spend amount with the pair's own ticker, then another pair on the same exchange, then CoinGecko. It also applies price protection: the ticker's bid/ask midpoint, or its last price, is compared with CoinGecko, and only a deviation against the user blocks the trade. The order's own limit price is not part of that comparison. `calculate_dynamic_price` reads `best_bid`, `best_ask` and `mid_price` from the order book. Amounts and order-book prices are rounded to the exchange's precision; fixed prices are passed on unchanged.
+
+## Caches
+
+| Cache | Content | Lifetime |
+| --- | --- | --- |
+| `EXCHANGE_INSTANCES` | CCXT clients by exchange, credential prefix, mode and key hash | `EXCHANGE_INSTANCE_TTL` |
+| `TICKER_CACHE` | Tickers | `TICKER_CACHE_TTL` |
+| `ORDERBOOK_CACHE` | Order books | `ORDERBOOK_CACHE_TTL` |
+| `PRICE_CACHE` | CoinGecko prices | Until the process ends |
+
+`_market_id` keeps testnet and production prices apart. Execution reuses prices from the funding check while they are cached, and reloading a strategy does not clear them. `config.py` loads `.env` and reads the lifetimes once, on import. Without a CoinGecko key, each successful CoinGecko request is followed by a pause for the rate limit.
+
+## Logging and Credentials
+
+`cli.main` sets the log levels. `--quiet` keeps warnings and errors, while prompts and the file list are always shown. `--verbose` enables DEBUG only for the `crypto_dca` logger, and `urllib3` is limited to errors, because CCXT and `urllib3` can log keys and signed URLs. `errors.error_text` removes query strings from URLs in exchange errors. The CoinGecko key is sent only as a header and is checked first, so that a malformed key cannot appear in an error.
+
+## Exit Codes
+
+- `0`: the run finished or the user quit or aborted. This includes skipped trades and failed or uncertain orders. Results of individual orders appear only in the log; `execute_trades` returns nothing.
+- `1`: the strategy folder is missing or has no YAML files, or the file structure is invalid. Uncaught errors, such as a YAML syntax error, also end with `1` and a traceback.
+- `2`: invalid command-line options, from `argparse`.
