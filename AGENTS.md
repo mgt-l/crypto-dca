@@ -2,7 +2,9 @@
 
 `crypto-dca` is a command-line tool and Python package that places dollar-cost
 averaging orders on cryptocurrency exchanges through CCXT. It can spend real
-money, so prefer refusing an order over guessing. See `README.md` for usage.
+money, so prefer refusing an order over guessing. See `README.md` for usage,
+`ARCHITECTURE.md` for how the code works, and `STRUCTURE.md` for the repository
+layout and where to add new code.
 
 ## Setup and checks
 
