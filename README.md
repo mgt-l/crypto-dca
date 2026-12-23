@@ -90,6 +90,7 @@ Optional settings:
 | Variable | Default | Description |
 | --- | --- | --- |
 | `COINGECKO_API_KEY` | none | Avoids the 10-second wait after each CoinGecko request. |
+| `HTTPS_PROXY` | none | Proxy for CoinGecko requests only. Percent-encode special characters in the user name and password, such as `%2F` for `/`, but keep the `@` before the host. |
 | `TICKER_CACHE_TTL` | `60` | Seconds to reuse ticker prices. |
 | `ORDERBOOK_CACHE_TTL` | `60` | Seconds to reuse order books. |
 | `EXCHANGE_INSTANCE_TTL` | `3600` | Seconds to reuse exchange connections. |

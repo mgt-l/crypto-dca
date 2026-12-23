@@ -6,8 +6,11 @@ import requests
 import logging
 from collections.abc import Mapping
 from typing import cast
-from crypto_dca.config import COINGECKO_IDS, TICKER_CACHE_TTL, ORDERBOOK_CACHE_TTL
+from urllib.parse import unquote
 from cachetools import cached, TTLCache
+from requests.utils import get_environ_proxies, select_proxy
+from urllib3.util import parse_url
+from crypto_dca.config import COINGECKO_IDS, TICKER_CACHE_TTL, ORDERBOOK_CACHE_TTL
 from crypto_dca.core.errors import error_text
 from crypto_dca.core.types import Exchange, Number, Ticker
 from crypto_dca.core.validation import check_price, parse_amount, parse_max_deviation
@@ -68,6 +71,31 @@ def _coingecko_headers() -> dict[str, str]:
             )
         headers[_COINGECKO_KEY_HEADER] = api_key
     return headers
+
+
+def _check_proxy(url: str) -> None:
+    """Refuse a malformed proxy URL, because the HTTP client's error could show its password."""
+    proxy = select_proxy(url, get_environ_proxies(url, no_proxy=None))
+    if not proxy:
+        return
+    credentials, at, host = proxy.rpartition("@")
+    credentials = credentials.split("://", 1)[-1]
+    try:
+        _ = parse_url(proxy)
+        # The HTTP client encodes them this way, and its error would show the character.
+        _ = unquote(credentials).encode("latin-1")
+        # These characters end the host part, so the client would take the user name for the host.
+        is_valid = re.search(r"[/?#\\\[\]]", credentials) is None and host != ""
+    except ValueError:
+        is_valid = False
+    # Raised outside the except block, so that a traceback does not show the original error.
+    if not is_valid:
+        # Without an @, the host cannot be told apart from the user name and password.
+        name = f" for '{host}'" if at and host else ""
+        raise ValueError(
+            f"The proxy URL{name} is invalid. Check the host and port, and percent-encode "
+            + "special characters in the user name and password."
+        )
 
 
 def _market_id(exchange: Exchange) -> str:
@@ -238,6 +266,7 @@ def prefetch_coingecko_prices(
     cached_keys: list[str] = []
     try:
         headers = _coingecko_headers()
+        _check_proxy(url)
         # Timeout prevents hanging on unresponsive API calls
         response = HTTP_SESSION.get(url, params=params, headers=headers, timeout=10)
         response.raise_for_status()
@@ -301,6 +330,7 @@ def get_coingecko_price(
     data: Mapping[str, object] | None = None
     try:
         headers = _coingecko_headers()
+        _check_proxy(url)
         # params dict prevents URL injection vs manual string interpolation
         # Timeout prevents hanging on unresponsive API calls
         response = HTTP_SESSION.get(url, headers=headers, params=params, timeout=10)

@@ -80,5 +80,5 @@ An invalid file structure, including a `use_sandbox` value that is not a boolean
 ## Exit Codes
 
 - `0`: the run finished or the user quit or aborted. This includes skipped trades and failed or uncertain orders. Results of individual orders appear only in the log; `execute_trades` returns nothing.
-- `1`: the strategy folder is missing or has no YAML files, or the file structure is invalid. Uncaught errors, such as a YAML syntax error, also end with `1` and a traceback.
+- `1`: the strategy folder is missing or has no YAML files, or the file has a YAML syntax error or an invalid structure. Uncaught errors also end with `1` and a traceback.
 - `2`: invalid command-line options, from `argparse`.

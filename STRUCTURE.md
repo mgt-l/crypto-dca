@@ -66,7 +66,7 @@ A local `strategies/` folder and `.env` are private and ignored by Git.
 | `test_order_safety.py` | Unclear replies, the post-only retry, invalid values |
 | `test_sandbox_mode.py` | Sandbox and live separation, Kraken order checks |
 | `test_pricing_engine.py`, `test_fees.py` | Prices, amounts, CoinGecko, fee buffer |
-| `test_output.py` | Credentials in output, low-funds warnings, CoinGecko key |
+| `test_output.py` | Credentials in output, low-funds warnings, CoinGecko key, proxy password |
 | `test_examples.py` | Every file in `examples/` |
 
 ## Test Conventions
