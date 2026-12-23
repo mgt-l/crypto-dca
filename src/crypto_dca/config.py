@@ -22,10 +22,6 @@ def get_env_int(key: str, default: int) -> int:
     except ValueError:
         return default
 
-# True = testnet/fake-money, False = production.
-# Some exchanges (e.g., Kraken) override this at trade-level execution.
-USE_SANDBOX = False 
-
 # Cache TTLs (in seconds)
 # Allows runtime tuning of data freshness vs API rate limit consumption.
 TICKER_CACHE_TTL = get_env_int("TICKER_CACHE_TTL", 60)

@@ -13,7 +13,7 @@ from urllib3.util import parse_url
 from crypto_dca.config import COINGECKO_IDS, TICKER_CACHE_TTL, ORDERBOOK_CACHE_TTL
 from crypto_dca.core.errors import error_text
 from crypto_dca.core.types import Exchange, Number, Ticker
-from crypto_dca.core.validation import check_price, parse_amount, parse_max_deviation
+from crypto_dca.core.validation import parse_amount, parse_max_deviation, parse_price
 
 logger = logging.getLogger(__name__)
 
@@ -362,15 +362,25 @@ def get_coingecko_price(
     except Exception as e:
         raise Exception(f"Failed to fetch {base_coin}/{target_currency} price from CoinGecko: {e}")
 
-def calculate_dynamic_price(exchange: Exchange, symbol: str, price_config: object) -> Number:
-    """Fetches the order book and calculates a dynamic price."""
-    check_price(price_config)
+def calculate_dynamic_price(
+    exchange: Exchange, symbol: str, price_config: object, *, refresh: bool = False
+) -> Number:
+    """Calculate a dynamic price from the order book, or return a fixed price.
+
+    With refresh, a new order book is requested even if one is cached.
+    """
+    price = parse_price(price_config)
     # Static prices don't need order book lookup
-    if isinstance(price_config, (int, float)):
-        return price_config
+    if not isinstance(price, str):
+        return price
 
     logger.info(f"[*] Fetching live order book for {symbol} to calculate dynamic price...")
     
+    if refresh:
+        # Removed first, so that a failed request cannot fall back to the old order book.
+        with ORDERBOOK_LOCK:
+            _ = ORDERBOOK_CACHE.pop(_order_book_cache_key(exchange, symbol), None)
+
     # Shallow depth (limit=5) is sufficient for spread calculation
     order_book = fetch_order_book_cached(exchange, symbol, limit=5)
     
@@ -381,14 +391,12 @@ def calculate_dynamic_price(exchange: Exchange, symbol: str, price_config: objec
 
     calculated_price: Number
 
-    if price_config == "best_bid":
+    if price == "best_bid":
         calculated_price = best_bid
-    elif price_config == "best_ask":
+    elif price == "best_ask":
         calculated_price = best_ask
-    elif price_config == "mid_price":
-        calculated_price = (best_bid + best_ask) / 2
     else:
-        raise ValueError(f"Unknown dynamic price instruction: {price_config}")
+        calculated_price = (best_bid + best_ask) / 2
 
     # Format price to exchange tick size requirements
     _ = exchange.load_markets()
@@ -397,7 +405,7 @@ def calculate_dynamic_price(exchange: Exchange, symbol: str, price_config: objec
     formatted_price = exchange.price_to_precision(symbol, calculated_price)
     
     logger.info(f"[*] Best Bid: {best_bid} | Best Ask: {best_ask}")
-    logger.info(f"[*] Calculated '{price_config}' price: {formatted_price}")
+    logger.info(f"[*] Calculated '{price}' price: {formatted_price}")
     
     return float(formatted_price)
 

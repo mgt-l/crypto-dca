@@ -87,6 +87,12 @@ class TestMain:
         [
             ("- exchange: binance\n", "Expected current format"),
             ("trades: {}\n", "'trades' must be a list"),
+            ("trades:\n  - exchange: binance\n   symbol: x\n", "YAML syntax error: expected <block end>"),
+            ("trades:\n  - exchange: binance\n   symbol: x\n", ", in line 3"),
+            # The parser only notices an unclosed quote at the end of the file.
+            ("a: 1\nb: 'x\nc: 1\nd: 1\n", "(while scanning a quoted scalar that starts in line 2)"),
+            ("a: 2026-13-01\n", "Invalid strategy file: a value could not be read: month must be"),
+            ("trades: []\na: \x07\n", "character #x0007 is not allowed, in line 2"),
             *(
                 (
                     f"config:\n  use_sandbox: {value}\ntrades:\n"

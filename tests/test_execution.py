@@ -460,7 +460,7 @@ trades:
         mock_http_get.assert_not_called()
         assert mock_price.call_args_list == [
             call(mock_exchange, "BTC/USDC", "mid_price"),
-            call(mock_exchange, "BTC/USDC", fallback_instruction),
+            call(mock_exchange, "BTC/USDC", fallback_instruction, refresh=True),
         ]
         assert mock_exchange.create_order.call_args_list == [
             call(

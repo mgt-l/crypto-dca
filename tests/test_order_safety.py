@@ -9,6 +9,7 @@ import requests
 
 from crypto_dca.cli import main
 from crypto_dca.core.execution import ValidatedConfig, check_balances_and_confirm, execute_trades
+from crypto_dca.core.pricing_engine import ORDERBOOK_CACHE
 
 HTML = "<!DOCTYPE HTML><html><title>error page</title></html>"
 KRAKEN_POST_ONLY = (200, '{"error":["EOrder:Post only order"]}')
@@ -306,6 +307,36 @@ def test_failed_retry_price_is_not_an_unknown_order(mock_exchange, caplog):
     assert "Check the exchange" not in caplog.text
 
 
+@pytest.mark.parametrize("side", ["buy", "sell"])
+@pytest.mark.parametrize("is_available", [True, False])
+def test_retry_uses_a_new_order_book(mock_exchange, caplog, side, is_available):
+    """The rejected price came from the cached order book, so the retry must not use it again."""
+    old = {"bids": [[49990.0, 1]], "asks": [[50010.0, 1]]}
+    new = {"bids": [[48990.0, 1]], "asks": [[51010.0, 1]]}
+    mock_exchange.fetch_order_book.side_effect = [
+        old, new if is_available else ccxt.RequestTimeout("order book")
+    ]
+    mock_exchange.create_order.side_effect = [ccxt.InvalidOrder("post only"), {"id": "ORDER-1"}]
+    trade = {
+        "exchange": "binance", "symbol": "BTC/USDC", "type": "limit", "side": side,
+        "amount": 0.01, "price": "mid_price", "params": {"postOnly": True},
+    }
+    with (
+        patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])),
+        patch("crypto_dca.core.execution.prefetch_tickers", return_value=([], None)),
+        caplog.at_level("WARNING"),
+    ):
+        execute_trades(validated_config=ValidatedConfig(trades=[trade], use_sandbox=False))
+
+    retry_price = 48990.0 if side == "buy" else 51010.0
+    sent = [call.kwargs["price"] for call in mock_exchange.create_order.call_args_list]
+    assert sent == ([50000.0, retry_price] if is_available else [50000.0])
+    assert mock_exchange.fetch_order_book.call_count == 2
+    assert ("SKIPPED: Could not get the" in caplog.text) is not is_available
+    # Later trades do not use the old order book either.
+    assert list(ORDERBOOK_CACHE.values()) == ([new] if is_available else [])
+
+
 KRAKEN_CHECK_PASSED = '{"error":[],"result":{"descr":{"order":"buy 0.01 BTCUSDC @ limit 50000.0"}}}'
 
 
@@ -342,6 +373,7 @@ def test_order_check_with_an_order_id_is_uncertain(send, caplog):
     assert "No order was placed" not in caplog.text
 
 
+MISSING = "missing"
 INVALID_VALUES = [
     *(
         ("amount", value)
@@ -350,7 +382,13 @@ INVALID_VALUES = [
             "1" + "0" * 400,
         )
     ),
-    *(("price", value) for value in ("yes", "0", "-1", ".nan", ".inf", "[1]", "1" + "0" * 400)),
+    *(
+        ("price", value)
+        for value in (
+            "yes", "0", "-1", ".nan", ".inf", "[1]", "1" + "0" * 400,
+            "mid_prise", "", "' '", "'0'", "'nan'", "50000 USDC", MISSING,
+        )
+    ),
     *(("max_price_deviation", value) for value in ("", "yes", "-0.01", ".nan", ".inf", "3%")),
     *(("params", value) for value in ("[]", "false", "postOnly")),
 ]
@@ -370,7 +408,8 @@ def test_invalid_value_skips_only_that_trade(
     }
 
     def entry(trade: dict[str, str]) -> str:
-        return "  - " + "\n    ".join(f"{key}: {item}" for key, item in trade.items()) + "\n"
+        lines = [f"{key}: {item}" for key, item in trade.items() if item != MISSING]
+        return "  - " + "\n    ".join(lines) + "\n"
 
     strategy = tmp_path / "plan.yaml"
     strategy.write_text(
@@ -403,3 +442,58 @@ def test_invalid_value_skips_only_that_trade(
     assert len(skipped) == 1
     assert f"'{field}'" in skipped[0]
     http_get.assert_not_called()
+
+
+def test_unknown_price_text_is_refused_for_market_orders(mock_exchange, caplog):
+    """Some exchanges use the price of a market order to calculate its size."""
+    trade = {
+        "exchange": "binance", "symbol": "BTC/USDC", "type": "market", "side": "buy",
+        "amount": 0.01, "price": "mid_prise",
+    }
+    with patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])):
+        execute_trades(validated_config=ValidatedConfig(trades=[trade], use_sandbox=True))
+
+    mock_exchange.create_order.assert_not_called()
+    assert "SKIPPED: BTC/USDC on Binance. 'price' must be" in caplog.text
+
+
+@pytest.mark.parametrize("path", ["funding_check", "execute_trades"])
+@pytest.mark.parametrize(
+    ("order_type", "price", "sent"),
+    [
+        ("limit", "'40000.5'", 40000.5),
+        ("limit", "40000", 40000),
+        ("market", MISSING, None),
+        ("market", "", None),
+    ],
+)
+def test_quoted_price_is_a_fixed_price_and_market_orders_need_none(
+    mock_exchange, tmp_path, caplog, path, order_type, price, sent
+):
+    """A fixed price also replaces the ticker price of 50000 in the funding check."""
+    price_line = "" if price == MISSING else f"    price: {price}\n"
+    strategy = tmp_path / "plan.yaml"
+    strategy.write_text(
+        "trades:\n  - exchange: binance\n    symbol: BTC/USDC\n    side: buy\n"
+        + f"    amount: 0.01\n    type: {order_type}\n{price_line}"
+    )
+    mock_exchange.has = {}
+    mock_exchange.markets = {"BTC/USDC": {"feeSide": "get"}}  # no fee is added
+
+    with (
+        patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])),
+        caplog.at_level("INFO"),
+    ):
+        if path == "funding_check":
+            validated = check_balances_and_confirm(str(strategy), interactive=False)
+            assert validated is not None
+            needed = 501.0 if sent is None else 0.01 * sent
+            assert f"USDC: Needed ~{needed:.4f}" in caplog.text
+            execute_trades(validated_config=validated)
+        else:
+            execute_trades(config_file=str(strategy))
+
+    mock_exchange.create_order.assert_called_once()
+    sent_price = mock_exchange.create_order.call_args.kwargs["price"]
+    assert sent_price == sent
+    assert not isinstance(sent_price, str)
