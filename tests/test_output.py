@@ -1,7 +1,9 @@
 """Tests that the CLI output contains no credentials and describes low funds correctly."""
 
 import logging
+import os
 import threading
+import traceback
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
@@ -169,13 +171,16 @@ def coingecko():
         yield send, sleep
 
 
-@pytest.mark.parametrize(
+both_requests = pytest.mark.parametrize(
     "fetch",
     [
         pytest.param(lambda: get_coingecko_price("BTC", "USDC"), id="single"),
         pytest.param(lambda: prefetch_coingecko_prices([("BTC", "USDC")]), id="prefetch"),
     ],
 )
+
+
+@both_requests
 class TestCoinGeckoKey:
     @pytest.mark.parametrize("key", [" FAKE-KEY", "FAKE-KEY\n"])
     def test_surrounding_whitespace_is_removed(self, coingecko, monkeypatch, fetch, key):
@@ -214,3 +219,75 @@ class TestCoinGeckoKey:
         assert "COINGECKO_API_KEY contains invalid characters" in output
         assert "FAKE-" not in output + caplog.text
         send.assert_not_called()
+
+
+@pytest.fixture
+def set_proxy(monkeypatch):
+    """Set only the given proxy, and stop the real HTTP client before it reaches the network."""
+    for name in list(os.environ):
+        if name.lower().endswith("_proxy"):
+            monkeypatch.delenv(name)
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("connection refused by the test")
+
+    monkeypatch.setattr("urllib3.util.connection.create_connection", refuse)
+    return lambda url: monkeypatch.setenv("HTTPS_PROXY", url)
+
+
+@both_requests
+class TestProxyPassword:
+    @pytest.mark.parametrize(
+        ("credentials", "host"),
+        [
+            # Without an @ or without text after it, the host is unknown.
+            ("fakeuser:FAKE%40proxy.invalid:80", None),
+            ("fakeuser:FAKEproxy.invalid:80", None),
+            ("fakeuser:FAKE@", None),
+            ("fakeuser:FAKE", "proxy.invalid:99999"),
+            ("fakeuser:FAKE", "proxy.invalid:port"),
+            ("fakeuser:FA@KE", "proxy.invalid:99999"),
+            ("fakeuser:FA KE", "proxy.invalid:99999"),
+            # The HTTP client takes the part before these characters for the host.
+            ("fakeuser:FA/KE", "proxy.invalid:8080"),
+            ("fakeuser:FA?KE", "proxy.invalid:8080"),
+            ("fakeuser:FA#KE", "proxy.invalid:8080"),
+            ("fakeuser:FA\\KE", "proxy.invalid:8080"),
+            ("fakeuser:FA[KE]", "proxy.invalid:8080"),
+            ("fakeuser:12/KE", "proxy.invalid:8080"),
+            ("fakeuser:FAKE\u20ac", "proxy.invalid:8080"),
+        ],
+    )
+    def test_invalid_proxy_is_refused_without_showing_credentials(
+        self, set_proxy, caplog, fetch, credentials, host
+    ):
+        set_proxy(f"http://{credentials}" + (f"@{host}" if host else ""))
+
+        try:
+            fetch()
+        except Exception as error:
+            output = "".join(traceback.format_exception(error))
+        else:
+            output = caplog.text
+
+        name = f" for '{host}'" if host else ""
+        assert f"The proxy URL{name} is invalid" in output
+        for secret in ("fakeuser", "FA", "KE", "u20ac"):
+            assert secret not in output
+
+    @pytest.mark.parametrize("password", ["FAKE", "FA@KE", "FA%2FKE", "FA KE"])
+    def test_valid_proxy_is_used(self, set_proxy, caplog, fetch, password):
+        """The connection fails here, and its error keeps the reason but shows no password."""
+        set_proxy(f"http://fakeuser:{password}@proxy.invalid:8080")
+
+        try:
+            fetch()
+        except Exception as error:
+            output = str(error)
+        else:
+            output = caplog.text
+
+        assert "Unable to connect to proxy" in output
+        assert "connection refused by the test" in output
+        assert "fakeuser" not in output
+        assert "KE" not in output

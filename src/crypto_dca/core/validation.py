@@ -4,7 +4,9 @@ import math
 import reprlib
 from collections.abc import Mapping
 
-from crypto_dca.core.types import Trade
+from crypto_dca.core.types import Number, Trade
+
+PRICE_INSTRUCTIONS = ("best_bid", "best_ask", "mid_price")
 
 
 def _finite_number(value: object) -> float | None:
@@ -45,17 +47,17 @@ def parse_amount(value: object) -> tuple[float, str | None]:
     return number, currency
 
 
-def check_price(value: object) -> None:
-    """Reject a fixed price that is not a finite number above zero."""
-    # Text is an instruction such as mid_price, which is checked against the order book.
-    if value is None or isinstance(value, str):
-        return
+def parse_price(value: object) -> Number | str:
+    """Return a price instruction unchanged, or a fixed price as a number."""
+    if isinstance(value, str) and value in PRICE_INSTRUCTIONS:
+        return value
     number = _finite_number(value)
     if number is None or number <= 0:
         raise ValueError(
             "'price' must be a finite number above zero, best_bid, best_ask or mid_price, "
-            + f"got {reprlib.repr(value)}."
+            + f"got {'no value' if value is None else reprlib.repr(value)}."
         )
+    return value if isinstance(value, (int, float)) else number
 
 
 def parse_max_deviation(value: object) -> float:
@@ -69,13 +71,20 @@ def parse_max_deviation(value: object) -> float:
     return number
 
 
-def check_trade_values(trade: Trade) -> None:
-    """Raise a ValueError that names the first field with an invalid value."""
+def check_trade_values(trade: Trade) -> Trade:
+    """Return the trade with a price in quotes as a number.
+
+    Raise a ValueError that names the first field with an invalid value.
+    """
     _ = parse_amount(trade.get("amount"))
-    check_price(trade.get("price"))
+    price = trade.get("price")
+    # Only limit orders need a price.
+    if price is not None or trade.get("type") == "limit":
+        trade = {**trade, "price": parse_price(price)}
     # A blank value must not switch off the price protection.
     if "max_price_deviation" in trade:
         _ = parse_max_deviation(trade["max_price_deviation"])
     params = trade.get("params")
     if params is not None and not isinstance(params, Mapping):
         raise ValueError(f"'params' must be a mapping, got {reprlib.repr(params)}.")
+    return trade

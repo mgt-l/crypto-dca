@@ -20,7 +20,7 @@ python -m basedpyright
 
 - Never place live orders or use real API keys in tests or while developing. Mock all exchange and CoinGecko requests.
 - With `use_sandbox: true`, never place a real order. Skip an exchange whose testnet keys or sandbox mode are unavailable; never fall back to production keys.
-- Kraken spot has no testnet. In sandbox mode it uses production keys only to check orders, and only for trades with `validate: true`.
+- Kraken spot has no testnet. In sandbox mode it uses production keys to read balances and trading fees and to check orders, and only for trades with `validate: true`.
 - Send every order through `_create_order` in `core/execution.py`, which enforces these rules.
 - Never resend an order whose outcome is unknown, such as after a network error or unreadable reply. Tell the user to check the exchange. Retry only after a definite rejection.
 - Add a test for every change to order safety, and confirm that it fails without the change.
@@ -31,6 +31,12 @@ python -m basedpyright
 - Warnings about skipped trades and uncertain orders must stay visible with `--quiet`.
 - Update `README.md` and `examples/` when strategy fields, options or defaults change.
 - Use plain, direct language in documentation, comments and messages.
+
+## CCXT problems
+
+- Report CCXT defects to `ccxt/ccxt` instead of adding error handling for them here. Keep a workaround only if the user agrees, and open an issue to remove it later.
+- Include a short script that runs without API keys if possible, its exact output, the cause and the expected behavior. Say so if exchange replies are constructed.
+- Show the user the draft before posting it.
 
 ## Branches and pull requests
 

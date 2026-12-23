@@ -71,10 +71,37 @@ def _merge_coingecko_ids(overrides: object) -> dict[str, str]:
     return {**COINGECKO_IDS, **custom}
 
 
+def _yaml_error_text(error: yaml.YAMLError, text: str) -> str:
+    """Describe a YAML syntax error by its line, without quoting the file."""
+    if isinstance(error, yaml.reader.ReaderError):
+        line = text.count("\n", 0, cast(int, error.position)) + 1
+        return f"character #x{cast(int, error.character):04x} is not allowed, in line {line}"
+    if not isinstance(error, yaml.MarkedYAMLError):
+        return "the file could not be read"
+    message = error.problem or "the file could not be read"
+    line = error.problem_mark.line + 1 if error.problem_mark else None
+    if line:
+        message += f", in line {line}"
+    # An unclosed quote, for example, is only noticed at the end of the file.
+    if error.context and error.context_mark and error.context_mark.line + 1 != line:
+        message += f" ({error.context} that starts in line {error.context_mark.line + 1})"
+    return message
+
+
 def parse_strategy_file(config_file: str) -> tuple[bool, Trades, dict[str, str]]:
     """Return the sandbox flag, trades, and CoinGecko mapping."""
     with open(config_file, 'r') as file:
-        data: object = cast(object, yaml.safe_load(file))
+        text = file.read()
+    try:
+        data: object = cast(object, yaml.safe_load(text))
+    except yaml.YAMLError as e:
+        # The original error quotes the file, which a traceback would show.
+        raise ValueError(
+            f"Invalid strategy file: YAML syntax error: {_yaml_error_text(e, text)}."
+        ) from None
+    except ValueError as e:
+        # For example an impossible date, for which PyYAML gives no line.
+        raise ValueError(f"Invalid strategy file: a value could not be read: {e}.") from None
 
     if not isinstance(data, Mapping) or 'trades' not in data:
         raise ValueError(
@@ -268,23 +295,37 @@ def _drop_unvalidated_trades(trades: Trades, use_sandbox: bool) -> Trades:
 
 
 def _drop_invalid_trades(trades: Trades) -> Trades:
-    """Return the trades without those that have an invalid value, such as a negative amount."""
+    """Return the trades without those that have an invalid value, such as a negative amount.
+
+    A price in quotes is returned as a number.
+    """
     accepted: Trades = []
     for trade in trades:
         try:
-            check_trade_values(trade)
+            checked_trade = check_trade_values(trade)
         except ValueError as e:
             logger.warning(
                 f"[-] SKIPPED: {trade.get('symbol')} on {str(trade.get('exchange')).capitalize()}. {e}"
             )
         else:
-            accepted.append(trade)
+            accepted.append(checked_trade)
     return accepted
 
 
 # Other params, such as a percentage price, make CCXT send Kraken a JSON body. The
 # validate flag would then be a JSON string instead of a boolean.
 _ORDER_CHECK_PARAMS = frozenset({'validate', 'postOnly', 'timeInForce'})
+
+
+def _is_check_confirmed(order: Mapping[str, object]) -> bool:
+    """Return whether the reply contains Kraken's description of the checked order.
+
+    CCXT can turn a blank or unreadable reply into an order without one.
+    """
+    info = order.get('info')
+    descr = cast(Mapping[str, object], info).get('descr') if isinstance(info, Mapping) else None
+    text = cast(Mapping[str, object], descr).get('order') if isinstance(descr, Mapping) else None
+    return isinstance(text, str) and bool(text.strip())
 
 
 class _OrderRefused(Exception):
@@ -331,6 +372,8 @@ def _create_order(
         symbol=symbol, type=type, side=side, amount=amount, price=price, params=params
     )
     if is_order_check:
+        if not _is_check_confirmed(order):
+            raise ccxt.BadResponse("The reply does not describe the checked order.")
         return "Order check passed. No order was placed."
     order_id = order.get('id')
     if order_id:
@@ -359,7 +402,9 @@ def _report_order_error(
         if isinstance(error, ccxt.InsufficientFunds):
             logger.warning(f"[-] SKIPPED: Insufficient funds for {order} on {name}.")
         elif _is_order_check(exchange_id, params):
-            logger.warning(f"[-] Order check failed for {order} on {name}. No order was placed.")
+            logger.warning(
+                f"[-] {name} did not confirm the order check for {order}. No order was placed."
+            )
         else:
             logger.warning(
                 f"[-] The {order} order on {name} may or may not have been placed. "
@@ -761,7 +806,7 @@ def execute_trades(
             continue
 
         final_price = raw_price
-        if order_type == 'limit' and raw_price is not None:
+        if order_type == 'limit':
             try:
                 logger.info("")
                 final_price = calculate_dynamic_price(exchange, symbol, raw_price)
@@ -804,11 +849,14 @@ def execute_trades(
             logger.warning("[-] Mid-price order rejected. Initiating fallback...")
             logger.warning(f"    Details: {_short_error_text(e)}")
 
+            # The rejection suggests that the market has moved, so the price needs a new order book.
             # best_bid/best_ask ensures the order sits on the book as a maker
             fallback_instruction = "best_bid" if side == "buy" else "best_ask"
             try:
                 logger.info("")
-                fallback_price = calculate_dynamic_price(exchange, symbol, fallback_instruction)
+                fallback_price = calculate_dynamic_price(
+                    exchange, symbol, fallback_instruction, refresh=True
+                )
             except Exception as price_e:
                 logger.warning(
                     f"[-] SKIPPED: Could not get the {fallback_instruction} price to retry {symbol}: "

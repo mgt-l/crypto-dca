@@ -6,11 +6,14 @@ import requests
 import logging
 from collections.abc import Mapping
 from typing import cast
-from crypto_dca.config import COINGECKO_IDS, TICKER_CACHE_TTL, ORDERBOOK_CACHE_TTL
+from urllib.parse import unquote
 from cachetools import cached, TTLCache
+from requests.utils import get_environ_proxies, select_proxy
+from urllib3.util import parse_url
+from crypto_dca.config import COINGECKO_IDS, TICKER_CACHE_TTL, ORDERBOOK_CACHE_TTL
 from crypto_dca.core.errors import error_text
 from crypto_dca.core.types import Exchange, Number, Ticker
-from crypto_dca.core.validation import check_price, parse_amount, parse_max_deviation
+from crypto_dca.core.validation import parse_amount, parse_max_deviation, parse_price
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +71,31 @@ def _coingecko_headers() -> dict[str, str]:
             )
         headers[_COINGECKO_KEY_HEADER] = api_key
     return headers
+
+
+def _check_proxy(url: str) -> None:
+    """Refuse a malformed proxy URL, because the HTTP client's error could show its password."""
+    proxy = select_proxy(url, get_environ_proxies(url, no_proxy=None))
+    if not proxy:
+        return
+    credentials, at, host = proxy.rpartition("@")
+    credentials = credentials.split("://", 1)[-1]
+    try:
+        _ = parse_url(proxy)
+        # The HTTP client encodes them this way, and its error would show the character.
+        _ = unquote(credentials).encode("latin-1")
+        # These characters end the host part, so the client would take the user name for the host.
+        is_valid = re.search(r"[/?#\\\[\]]", credentials) is None and host != ""
+    except ValueError:
+        is_valid = False
+    # Raised outside the except block, so that a traceback does not show the original error.
+    if not is_valid:
+        # Without an @, the host cannot be told apart from the user name and password.
+        name = f" for '{host}'" if at and host else ""
+        raise ValueError(
+            f"The proxy URL{name} is invalid. Check the host and port, and percent-encode "
+            + "special characters in the user name and password."
+        )
 
 
 def _market_id(exchange: Exchange) -> str:
@@ -238,6 +266,7 @@ def prefetch_coingecko_prices(
     cached_keys: list[str] = []
     try:
         headers = _coingecko_headers()
+        _check_proxy(url)
         # Timeout prevents hanging on unresponsive API calls
         response = HTTP_SESSION.get(url, params=params, headers=headers, timeout=10)
         response.raise_for_status()
@@ -301,6 +330,7 @@ def get_coingecko_price(
     data: Mapping[str, object] | None = None
     try:
         headers = _coingecko_headers()
+        _check_proxy(url)
         # params dict prevents URL injection vs manual string interpolation
         # Timeout prevents hanging on unresponsive API calls
         response = HTTP_SESSION.get(url, headers=headers, params=params, timeout=10)
@@ -332,15 +362,25 @@ def get_coingecko_price(
     except Exception as e:
         raise Exception(f"Failed to fetch {base_coin}/{target_currency} price from CoinGecko: {e}")
 
-def calculate_dynamic_price(exchange: Exchange, symbol: str, price_config: object) -> Number:
-    """Fetches the order book and calculates a dynamic price."""
-    check_price(price_config)
+def calculate_dynamic_price(
+    exchange: Exchange, symbol: str, price_config: object, *, refresh: bool = False
+) -> Number:
+    """Calculate a dynamic price from the order book, or return a fixed price.
+
+    With refresh, a new order book is requested even if one is cached.
+    """
+    price = parse_price(price_config)
     # Static prices don't need order book lookup
-    if isinstance(price_config, (int, float)):
-        return price_config
+    if not isinstance(price, str):
+        return price
 
     logger.info(f"[*] Fetching live order book for {symbol} to calculate dynamic price...")
     
+    if refresh:
+        # Removed first, so that a failed request cannot fall back to the old order book.
+        with ORDERBOOK_LOCK:
+            _ = ORDERBOOK_CACHE.pop(_order_book_cache_key(exchange, symbol), None)
+
     # Shallow depth (limit=5) is sufficient for spread calculation
     order_book = fetch_order_book_cached(exchange, symbol, limit=5)
     
@@ -351,14 +391,12 @@ def calculate_dynamic_price(exchange: Exchange, symbol: str, price_config: objec
 
     calculated_price: Number
 
-    if price_config == "best_bid":
+    if price == "best_bid":
         calculated_price = best_bid
-    elif price_config == "best_ask":
+    elif price == "best_ask":
         calculated_price = best_ask
-    elif price_config == "mid_price":
-        calculated_price = (best_bid + best_ask) / 2
     else:
-        raise ValueError(f"Unknown dynamic price instruction: {price_config}")
+        calculated_price = (best_bid + best_ask) / 2
 
     # Format price to exchange tick size requirements
     _ = exchange.load_markets()
@@ -367,7 +405,7 @@ def calculate_dynamic_price(exchange: Exchange, symbol: str, price_config: objec
     formatted_price = exchange.price_to_precision(symbol, calculated_price)
     
     logger.info(f"[*] Best Bid: {best_bid} | Best Ask: {best_ask}")
-    logger.info(f"[*] Calculated '{price_config}' price: {formatted_price}")
+    logger.info(f"[*] Calculated '{price}' price: {formatted_price}")
     
     return float(formatted_price)
 

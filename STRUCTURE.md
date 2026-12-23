@@ -51,7 +51,7 @@ A local `strategies/` folder and `.env` are private and ignored by Git.
 | Amount conversion or price source | `calculate_dynamic_amount`, and `collect_prefetch_requirements` so that prices are batched |
 | Exchange-specific balance reading | `fetch_free_balances` in `core/balances.py` |
 | Order rule or param restriction | `_create_order` in `core/execution.py` |
-| Exchange that can only check orders | `VALIDATE_ONLY_EXCHANGES`, after reviewing the Kraken-specific param handling in `_create_order` |
+| Exchange that can only check orders | `VALIDATE_ONLY_EXCHANGES`, after reviewing the Kraken-specific param handling and reply check in `_create_order` |
 | Public Python function | `__all__` in `__init__.py` |
 
 ## Test Layout
@@ -63,10 +63,10 @@ A local `strategies/` folder and `.env` are private and ignored by Git.
 | `test_coingecko_ids.py` | Custom CoinGecko IDs in strategies |
 | `test_exchange_setup.py` | Credentials, sandbox mode, client cache |
 | `test_execution.py` | Parsing, prefetching, funding check, Coinbase balances, execution |
-| `test_order_safety.py` | Unclear replies, the post-only retry, invalid values |
+| `test_order_safety.py` | Unclear replies, order check replies, the post-only retry, invalid values |
 | `test_sandbox_mode.py` | Sandbox and live separation, Kraken order checks |
 | `test_pricing_engine.py`, `test_fees.py` | Prices, amounts, CoinGecko, fee buffer |
-| `test_output.py` | Credentials in output, low-funds warnings, CoinGecko key |
+| `test_output.py` | Credentials in output, low-funds warnings, CoinGecko key, proxy password |
 | `test_examples.py` | Every file in `examples/` |
 
 ## Test Conventions

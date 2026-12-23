@@ -17,6 +17,9 @@ from crypto_dca.core.execution import (
 from crypto_dca.core.pricing_engine import TICKER_CACHE
 
 
+KRAKEN_CHECKED = {"id": None, "info": {"descr": {"order": "buy 0.001 BTCUSDC @ limit 50000"}}}
+
+
 def _trade(exchange: str, params: str = "{}", price: str = "50000") -> str:
     return f"""  - exchange: {exchange}
     symbol: BTC/USDC
@@ -42,7 +45,7 @@ def clients(monkeypatch):
         client.price_to_precision.side_effect = lambda symbol, price: str(price)
         client.fetch_order_book.return_value = {"bids": [[49990.0, 1]], "asks": [[50010.0, 1]]}
         client.fetch_ticker.return_value = {"last": 50000.0}
-        client.create_order.return_value = {"id": None if name == "kraken" else "order-1"}
+        client.create_order.return_value = KRAKEN_CHECKED if name == "kraken" else {"id": "order-1"}
         made[name] = client
         for key in ("API_KEY", "SECRET"):
             monkeypatch.setenv(f"{name.upper()}_{key}", f"prod-{key}")
@@ -161,7 +164,7 @@ def test_malformed_trade_is_skipped_with_a_warning(clients, run, caplog, field, 
 
 def test_fallback_retry_keeps_validate(clients, run):
     """The retry of a rejected mid-price order is also only a check."""
-    clients["kraken"].create_order.side_effect = [ccxt.ExchangeError("post only"), {"id": None}]
+    clients["kraken"].create_order.side_effect = [ccxt.ExchangeError("post only"), KRAKEN_CHECKED]
 
     run(_trade("kraken", "{validate: true, postOnly: true}", price="mid_price"))
 
@@ -207,7 +210,7 @@ def test_failed_kraken_check_says_that_nothing_was_placed(
 
     run(_trade("kraken", "{validate: true}"), use_sandbox=use_sandbox)
 
-    assert "Order check failed for BUY BTC/USDC on Kraken. No order was placed." in caplog.text
+    assert "Kraken did not confirm the order check for BUY BTC/USDC. No order was placed." in caplog.text
     assert f"Details: {error_text(error)}" in caplog.text
     assert "Check the exchange" not in caplog.text
 
@@ -303,7 +306,7 @@ def test_production_changes_only_the_kraken_validate_flag(
     # Kraken returns no order ID for a check, but should return one for a real order.
     is_real_kraken_order = exchange == "kraken" and "validate" not in sent
     assert ("may or may not have been placed" in caplog.text) is is_real_kraken_order
-    assert "Order check failed" not in caplog.text
+    assert "did not confirm the order check" not in caplog.text
 
 
 @pytest.mark.parametrize("use_sandbox", [True, False])
