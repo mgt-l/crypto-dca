@@ -466,6 +466,7 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
             exchange = get_exchange(exch_id, use_sandbox, exchanges, exch_messages)
             _log_exchange_messages(exch_id, exchanges, exch_messages)
             if not exchange: 
+                config_errors = True
                 continue
 
             if exch_id not in requirements:
@@ -584,10 +585,12 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                 logger.info(f"[{eid.capitalize()}]")
                 for line in res_lines:
                     logger.log(logging.WARNING if e_errors else logging.INFO, line)
-                if e_insufficient: insufficient_funds = True
                 if e_errors:
+                    # These trades are skipped, so a low balance no longer matters.
                     config_errors = True
                     balance_error_exchanges.add(eid)
+                elif e_insufficient:
+                    insufficient_funds = True
 
         if balance_error_exchanges:
             # Never allow a trade through to execution when its balance page set
@@ -606,9 +609,12 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
             logger.warning("⚠️  WARNING: Pre-trade checks found issues:")
             if insufficient_funds:
                 logger.warning("   - Insufficient funds detected for one or more trades.")
+                logger.warning(
+                    "     If you proceed, their orders will still be sent. The exchange may reject some or all of them."
+                )
             if config_errors:
                 logger.warning("   - Configuration or API errors detected (e.g., missing CoinGecko IDs).")
-            logger.warning("   If you proceed, the problematic trades will be safely skipped.")
+                logger.warning("     If you proceed, the affected trades will be skipped.")
         
         if not interactive:
             return ValidatedConfig(

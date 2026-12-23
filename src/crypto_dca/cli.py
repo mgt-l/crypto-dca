@@ -60,15 +60,16 @@ def main():
     args = parser.parse_args()
 
     # Determine logging level based on flags
-    if cast(bool, args.verbose):
-        level = logging.DEBUG
-    elif cast(bool, args.quiet):
-        level = logging.WARNING
-    else:
-        level = logging.INFO
+    verbose = cast(bool, args.verbose)
+    level = logging.WARNING if cast(bool, args.quiet) and not verbose else logging.INFO
 
     # Configure logging to mimic print() for CLI users
     logging.basicConfig(level=level, format="%(message)s")
+    # Its warnings can contain the full request URL, including the signature.
+    logging.getLogger("urllib3").setLevel(logging.ERROR)
+    if verbose:
+        # Only for this package: CCXT and urllib3 log API keys and request signatures at DEBUG.
+        logging.getLogger("crypto_dca").setLevel(logging.DEBUG)
 
     config_path = select_strategy_file(cast(str, args.strategies_dir))
 

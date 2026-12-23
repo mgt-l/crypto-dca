@@ -90,7 +90,7 @@ def _sent_params(client: MagicMock) -> list[object]:
     ("has_testnet_keys", "reason"),
     [
         (False, "Missing Testnet credentials for Bitstamp"),
-        (True, "Bitstamp does not support sandbox mode"),
+        (True, "Bitstamp does not support sandbox mode or failed to enable it: NotSupported: no sandbox"),
     ],
 )
 def test_unavailable_sandbox_skips_only_that_exchange(

@@ -5,6 +5,7 @@ from collections.abc import Callable
 from typing import cast
 from crypto_dca.config import EXCHANGE_INSTANCE_TTL
 from cachetools import TTLCache
+from crypto_dca.core.errors import error_text
 from crypto_dca.core.types import CCXTModule, Exchange
 
 
@@ -108,7 +109,7 @@ def initialize_exchange(
             _ = exchange.set_sandbox_mode(True)
         except Exception as e:
             # Without sandbox mode, orders would go to the live exchange.
-            messages.append(f"[-] Error: {exchange_name.capitalize()} does not support sandbox mode or failed to enable it: {e}. Skipping.")
+            messages.append(f"[-] Error: {exchange_name.capitalize()} does not support sandbox mode or failed to enable it: {error_text(e)}. Skipping.")
             messages.append("")
             return None, messages
         # Price caches rely on this flag, but some CCXT exchanges, such as Bitget, do not set it.
