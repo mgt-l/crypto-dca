@@ -8,9 +8,11 @@ from unittest.mock import patch
 
 import ccxt
 import pytest
+import requests
 
 from crypto_dca.cli import main
 from crypto_dca.core.execution import check_balances_and_confirm
+from crypto_dca.core.pricing_engine import get_coingecko_price, prefetch_coingecko_prices
 
 TRADE = (
     "  - {exchange: binance, symbol: BTC/USDC, type: limit, side: buy, amount: 0.002, price: 50000}\n"
@@ -152,3 +154,63 @@ def test_unavailable_exchange_counts_as_skipped(tmp_path, caplog):
 
     assert validated is not None and validated.trades == []
     assert SKIPPED in caplog.text
+
+
+@pytest.fixture
+def coingecko():
+    """Mock only the network, so that the HTTP client still checks the headers."""
+    reply = requests.Response()
+    reply.status_code = 200
+    reply._content = b'{"bitcoin": {"usd": 50000}}'
+    with (
+        patch("requests.Session.send", return_value=reply) as send,
+        patch("crypto_dca.core.pricing_engine.time.sleep") as sleep,
+    ):
+        yield send, sleep
+
+
+@pytest.mark.parametrize(
+    "fetch",
+    [
+        pytest.param(lambda: get_coingecko_price("BTC", "USDC"), id="single"),
+        pytest.param(lambda: prefetch_coingecko_prices([("BTC", "USDC")]), id="prefetch"),
+    ],
+)
+class TestCoinGeckoKey:
+    @pytest.mark.parametrize("key", [" FAKE-KEY", "FAKE-KEY\n"])
+    def test_surrounding_whitespace_is_removed(self, coingecko, monkeypatch, fetch, key):
+        send, sleep = coingecko
+        monkeypatch.setenv("COINGECKO_API_KEY", key)
+
+        assert fetch() in (50000.0, ["BTC/USDC"])
+
+        assert send.call_args.args[0].headers["x-cg-demo-api-key"] == "FAKE-KEY"
+        sleep.assert_not_called()
+
+    def test_blank_key_counts_as_no_key(self, coingecko, monkeypatch, fetch):
+        send, sleep = coingecko
+        monkeypatch.setenv("COINGECKO_API_KEY", " ")
+
+        assert fetch() in (50000.0, ["BTC/USDC"])
+
+        assert "x-cg-demo-api-key" not in send.call_args.args[0].headers
+        sleep.assert_called_once_with(10.0)
+
+    @pytest.mark.parametrize("key", ["FAKE-1\nFAKE-2", "FAKE-1\u2013FAKE-2"])
+    def test_invalid_key_is_refused_without_showing_it(
+        self, coingecko, monkeypatch, caplog, fetch, key
+    ):
+        send, _sleep = coingecko
+        monkeypatch.setenv("COINGECKO_API_KEY", key)
+
+        # The prefetch logs its error, and the single request raises it.
+        try:
+            fetch()
+        except Exception as error:
+            output = str(error)
+        else:
+            output = caplog.text
+
+        assert "COINGECKO_API_KEY contains invalid characters" in output
+        assert "FAKE-" not in output + caplog.text
+        send.assert_not_called()
