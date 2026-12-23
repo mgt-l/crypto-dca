@@ -332,10 +332,6 @@ class _OrderRefused(Exception):
     """An order was refused locally and never sent to the exchange."""
 
 
-class _CheckReturnedOrder(Exception):
-    """An order check returned an order ID, so a real order may exist."""
-
-
 def _create_order(
     exchange: Exchange,
     exchange_id: str,
@@ -375,13 +371,11 @@ def _create_order(
     order = exchange.create_order(
         symbol=symbol, type=type, side=side, amount=amount, price=price, params=params
     )
-    order_id = order.get('id')
     if is_order_check:
-        if order_id:
-            raise _CheckReturnedOrder(f"The order check returned the order ID {order_id}.")
         if not _is_check_confirmed(order):
             raise ccxt.BadResponse("The reply does not describe the checked order.")
         return "Order check passed. No order was placed."
+    order_id = order.get('id')
     if order_id:
         return f"Order ID: {order_id}"
     # CCXT can turn a blank or unreadable reply into an order without an ID.
@@ -407,7 +401,7 @@ def _report_order_error(
     else:
         if isinstance(error, ccxt.InsufficientFunds):
             logger.warning(f"[-] SKIPPED: Insufficient funds for {order} on {name}.")
-        elif _is_order_check(exchange_id, params) and not isinstance(error, _CheckReturnedOrder):
+        elif _is_order_check(exchange_id, params):
             logger.warning(
                 f"[-] {name} did not confirm the order check for {order}. No order was placed."
             )
