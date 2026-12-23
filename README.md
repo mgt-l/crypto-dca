@@ -52,7 +52,7 @@ The tool lists the YAML files in `strategies/`. Enter a number to load a file, o
 | Option | Description |
 | --- | --- |
 | `--strategies-dir PATH` | Read strategy files from another folder. |
-| `--verbose`, `-v` | Show debug messages. |
+| `--verbose`, `-v` | Show debug messages from `crypto-dca`. Exchange requests are not logged, because they contain API keys. |
 | `--quiet`, `-q` | Hide information messages, including the funding check details. |
 
 ## Storing your strategies

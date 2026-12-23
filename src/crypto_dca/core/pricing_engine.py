@@ -1,4 +1,5 @@
 import os
+import re
 import time
 import threading
 import requests
@@ -49,6 +50,24 @@ def normalize_cg_currency(currency: str) -> str:
     every caller uses the same logic.
     """
     return 'usd' if currency.upper() in ('USDC', 'USDT') else currency.lower()
+
+
+_COINGECKO_KEY_HEADER = "x-cg-demo-api-key"
+
+
+def _coingecko_headers() -> dict[str, str]:
+    """Return the request headers, with the API key if one is set."""
+    headers = {"accept": "application/json"}
+    api_key = os.getenv("COINGECKO_API_KEY", "").strip()
+    if api_key:
+        # For some of these characters, the HTTP client's error would contain the key.
+        if not re.fullmatch(r"[!-~]+", api_key):
+            raise ValueError(
+                "COINGECKO_API_KEY contains invalid characters. Correct it in your environment "
+                + "or .env file, then restart crypto-dca."
+            )
+        headers[_COINGECKO_KEY_HEADER] = api_key
+    return headers
 
 
 def _market_id(exchange: Exchange) -> str:
@@ -216,13 +235,9 @@ def prefetch_coingecko_prices(
         "vs_currencies": ",".join(currencies_to_fetch)
     }
 
-    headers = {"accept": "application/json"}
-    api_key = os.getenv("COINGECKO_API_KEY")
-    if api_key:
-        headers["x-cg-demo-api-key"] = api_key
-
     cached_keys: list[str] = []
     try:
+        headers = _coingecko_headers()
         # Timeout prevents hanging on unresponsive API calls
         response = HTTP_SESSION.get(url, params=params, headers=headers, timeout=10)
         response.raise_for_status()
@@ -242,7 +257,7 @@ def prefetch_coingecko_prices(
                 cached_keys.append(f"{base}/{quote}")
 
         # Respect rate limits: 10s delay only for free-tier users (no API key)
-        if not api_key:
+        if _COINGECKO_KEY_HEADER not in headers:
             time.sleep(10.0)
 
     except requests.exceptions.Timeout:
@@ -283,14 +298,9 @@ def get_coingecko_price(
         'vs_currencies': cg_target
     }
     
-    headers = {"accept": "application/json"}
-    api_key = os.getenv("COINGECKO_API_KEY")
-    
-    if api_key:
-        headers["x-cg-demo-api-key"] = api_key
-        
     data: Mapping[str, object] | None = None
     try:
+        headers = _coingecko_headers()
         # params dict prevents URL injection vs manual string interpolation
         # Timeout prevents hanging on unresponsive API calls
         response = HTTP_SESSION.get(url, headers=headers, params=params, timeout=10)
@@ -307,9 +317,7 @@ def get_coingecko_price(
             PRICE_CACHE[cache_key] = float(cast(Number | str, price))
         
         # Respect CoinGecko rate limits (10s for free tier, instant with API key)
-        if api_key:
-            time.sleep(0)
-        else:
+        if _COINGECKO_KEY_HEADER not in headers:
             time.sleep(10.0)
         
         return float(cast(Number | str, price))

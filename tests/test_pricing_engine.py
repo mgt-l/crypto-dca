@@ -306,12 +306,12 @@ class TestGetCoinGeckoPrice:
         return sleep_calls
 
     @pytest.mark.parametrize(
-        ("api_key", "expected_cooldown"),
-        [(None, 10.0), ("fake-cg-key", 0)],
+        ("api_key", "expected_cooldowns"),
+        [(None, [10.0]), ("fake-cg-key", [])],
     )
     @patch("crypto_dca.core.pricing_engine.HTTP_SESSION.get")
     def test_fetches_price_from_api(
-        self, mock_get, monkeypatch, clear_cache, api_key, expected_cooldown
+        self, mock_get, monkeypatch, clear_cache, api_key, expected_cooldowns
     ):
         """Should fetch and return the correct price from CoinGecko."""
         if api_key is None:
@@ -327,7 +327,7 @@ class TestGetCoinGeckoPrice:
         price = get_coingecko_price("BTC", "USD")
 
         assert price == 51234.56
-        assert clear_cache == [expected_cooldown]
+        assert clear_cache == expected_cooldowns
 
     @patch("crypto_dca.core.pricing_engine.HTTP_SESSION.get")
     def test_uses_cache_on_second_call(self, mock_get):
