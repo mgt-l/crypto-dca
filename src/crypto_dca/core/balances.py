@@ -4,6 +4,7 @@ import math
 from collections.abc import Mapping
 from typing import cast
 
+from crypto_dca.core.debug import log_request
 from crypto_dca.core.types import Exchange, Number
 
 
@@ -16,7 +17,8 @@ def fetch_free_balances(exchange: Exchange) -> Mapping[str, object]:
     if exchange.id.lower() == "coinbase":
         return _fetch_coinbase_free_balances(exchange)
 
-    response = exchange.fetch_balance()
+    with log_request(exchange.id.capitalize(), "fetch_balance"):
+        response = exchange.fetch_balance()
     return cast(Mapping[str, object], response.get("free", {}))
 
 
@@ -31,7 +33,8 @@ def _fetch_coinbase_free_balances(exchange: Exchange) -> dict[str, Number]:
         if cursor is not None:
             params["cursor"] = cursor
 
-        raw_response: object = cast(object, exchange.fetch_balance(params))
+        with log_request(exchange.id.capitalize(), f"fetch_balance page {page_number}"):
+            raw_response: object = cast(object, exchange.fetch_balance(params))
         if not isinstance(raw_response, Mapping):
             raise ValueError(f"Coinbase balance page {page_number} must be a mapping.")
         response = cast(Mapping[str, object], raw_response)

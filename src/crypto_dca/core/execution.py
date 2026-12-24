@@ -7,13 +7,14 @@ from collections.abc import Mapping
 from typing import NamedTuple, cast, override
 from crypto_dca.config import COINGECKO_IDS
 from crypto_dca.core.balances import fetch_free_balances
+from crypto_dca.core.debug import log_request
 from crypto_dca.core.errors import error_text
 from crypto_dca.core.exchange_setup import (
     VALIDATE_ONLY_EXCHANGES,
     initialize_exchange,
     is_validate_only,
 )
-from crypto_dca.core.fees import estimate_buy_buffer
+from crypto_dca.core.fees import TradingFees, estimate_buy_buffer
 from crypto_dca.core.pricing_engine import (
     calculate_dynamic_amount,
     calculate_dynamic_price,
@@ -316,9 +317,10 @@ def _create_order(
         # CCXT would encode True as "True", but Kraken documents "true".
         params = {**params, 'validate': 'true'}
 
-    order = exchange.create_order(
-        symbol=symbol, type=type, side=side, amount=amount, price=price, params=params
-    )
+    with log_request(exchange_id.capitalize(), f"create_order {symbol}"):
+        order = exchange.create_order(
+            symbol=symbol, type=type, side=side, amount=amount, price=price, params=params
+        )
     if is_order_check:
         if not _is_check_confirmed(order):
             raise ccxt.BadResponse("The reply does not describe the checked order.")
@@ -378,7 +380,8 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
         requirements: dict[str, dict[str, Number]] = {}
         # Request-scope cache; shares global TTLCache via initialize_exchange()
         exchanges: dict[str, Exchange | None] = {}
-        
+        trading_fees = TradingFees()
+
         insufficient_funds = False
         accepted_trades = _drop_invalid_trades(
             _drop_unvalidated_trades(trades, use_sandbox), coingecko_ids
@@ -437,6 +440,7 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                         continue
 
                 buffer = estimate_buy_buffer(
+                    trading_fees,
                     exchange,
                     symbol,
                     order_type,

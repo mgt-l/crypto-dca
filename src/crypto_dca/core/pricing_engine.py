@@ -5,13 +5,15 @@ import time
 import threading
 import requests
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from typing import TypeGuard, cast
 from urllib.parse import unquote
-from cachetools import cached, TTLCache
+from cachetools import TTLCache
 from requests.utils import get_environ_proxies, select_proxy
 from urllib3.util import parse_url
 from crypto_dca.config import COINGECKO_IDS, TICKER_CACHE_TTL, ORDERBOOK_CACHE_TTL
+from crypto_dca.core.debug import log_request
 from crypto_dca.core.types import Exchange, Number, Ticker
 from crypto_dca.core.validation import is_valid_symbol, parse_amount, parse_max_deviation, parse_price
 
@@ -94,14 +96,36 @@ def _market_id(exchange: Exchange) -> str:
     return f"{exchange.id}:sandbox" if is_sandbox else exchange.id
 
 
+def _get_cached[T](
+    cache: TTLCache[str, T], lock: threading.Lock, key: str, operation: str, fetch: Callable[[], T]
+) -> T:
+    """Return the cached value, or request and cache a new one."""
+    service = key.split(":")[0].capitalize()
+    with lock:
+        value = cache.get(key)
+    if value is not None:
+        logger.debug(f"[debug] {service} {operation}: from the cache")
+        return value
+    with log_request(service, operation):
+        value = fetch()
+    with lock:
+        cache[key] = value
+    return value
+
+
 def _ticker_cache_key(exchange: Exchange, symbol: str) -> str:
     return f"{_market_id(exchange)}:{symbol}"
 
 
-@cached(cache=TICKER_CACHE, key=_ticker_cache_key, lock=TICKER_LOCK)
 def fetch_ticker_cached(exchange: Exchange, symbol: str) -> Ticker:
     """Fetches ticker data with a short-lived cache to reduce redundant network calls."""
-    return exchange.fetch_ticker(symbol)
+    return _get_cached(
+        TICKER_CACHE,
+        TICKER_LOCK,
+        _ticker_cache_key(exchange, symbol),
+        f"fetch_ticker {symbol}",
+        lambda: exchange.fetch_ticker(symbol),
+    )
 
 
 def _is_valid_price(price: object) -> TypeGuard[Number]:
@@ -123,12 +147,17 @@ def _order_book_cache_key(exchange: Exchange, symbol: str, limit: int = 5) -> st
     return f"{_market_id(exchange)}:{symbol}:{limit}"
 
 
-@cached(cache=ORDERBOOK_CACHE, key=_order_book_cache_key, lock=ORDERBOOK_LOCK)
 def fetch_order_book_cached(
     exchange: Exchange, symbol: str, limit: int = 5
 ) -> Mapping[str, object]:
     """Fetches order book data with a short-lived cache for spread-based pricing."""
-    return exchange.fetch_order_book(symbol, limit=limit)
+    return _get_cached(
+        ORDERBOOK_CACHE,
+        ORDERBOOK_LOCK,
+        _order_book_cache_key(exchange, symbol, limit),
+        f"fetch_order_book {symbol}",
+        lambda: exchange.fetch_order_book(symbol, limit=limit),
+    )
 
 def prefetch_coingecko_prices(
     price_requests: set[tuple[str, str]] | list[tuple[str, str]],
@@ -195,8 +224,9 @@ def prefetch_coingecko_prices(
         headers = _coingecko_headers()
         _check_proxy(url)
         # Timeout prevents hanging on unresponsive API calls
-        response = HTTP_SESSION.get(url, params=params, headers=headers, timeout=10)
-        response.raise_for_status()
+        with log_request("CoinGecko", "prices"):
+            response = HTTP_SESSION.get(url, params=params, headers=headers, timeout=10)
+            response.raise_for_status()
         data = cast(dict[str, object], response.json())
 
         # Store each returned price in the cache, tracking which keys succeeded
@@ -249,6 +279,7 @@ def get_coingecko_price(
     # Return cached price if available (avoids API rate limits)
     with PRICE_LOCK:
         if cache_key in PRICE_CACHE:
+            logger.debug(f"[debug] CoinGecko price {cache_key}: from the cache")
             return PRICE_CACHE[cache_key]
         
     url = "https://api.coingecko.com/api/v3/simple/price"
@@ -263,8 +294,9 @@ def get_coingecko_price(
         _check_proxy(url)
         # params dict prevents URL injection vs manual string interpolation
         # Timeout prevents hanging on unresponsive API calls
-        response = HTTP_SESSION.get(url, headers=headers, params=params, timeout=10)
-        response.raise_for_status()
+        with log_request("CoinGecko", f"price {cache_key}"):
+            response = HTTP_SESSION.get(url, headers=headers, params=params, timeout=10)
+            response.raise_for_status()
         data = cast(Mapping[str, object], response.json())
         
         prices = cast(Mapping[str, object], data[coin_id])
@@ -368,7 +400,11 @@ def calculate_dynamic_amount(
     #   Level 1: Exact pair ticker (e.g., BTC/USDT)
     #   Level 2: Alternate pair on same exchange (e.g., BTC/EUR for EUR spend)
     #   Level 3: CoinGecko global price (fallback for unsupported fiats)
-    _ = exchange.load_markets()
+    # Only the first call sends a request, because CCXT keeps the markets.
+    with nullcontext() if exchange.markets else log_request(
+        exchange.id.capitalize(), "load_markets"
+    ):
+        _ = exchange.load_markets()
     current_price: Number | None = None
 
     if is_fixed_base_amount:

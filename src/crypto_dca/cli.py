@@ -1,7 +1,9 @@
 import os
 import logging
 import argparse
+import importlib
 from typing import cast
+from crypto_dca import __version__
 from crypto_dca.core.execution import check_balances_and_confirm, execute_trades, ValidatedConfig
 
 
@@ -69,7 +71,10 @@ def main():
     logging.getLogger("urllib3").setLevel(logging.ERROR)
     if verbose:
         # Only for this package: CCXT and urllib3 log API keys and request signatures at DEBUG.
-        logging.getLogger("crypto_dca").setLevel(logging.DEBUG)
+        package_logger = logging.getLogger("crypto_dca")
+        package_logger.setLevel(logging.DEBUG)
+        ccxt_version = cast(str, importlib.import_module("ccxt").__version__)
+        package_logger.debug(f"[debug] crypto-dca {__version__}, CCXT {ccxt_version}")
 
     config_path = select_strategy_file(cast(str, args.strategies_dir))
 

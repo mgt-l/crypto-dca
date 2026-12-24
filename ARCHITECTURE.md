@@ -12,7 +12,8 @@ cli.py                      prompts, logging setup, exit codes
     ├── balances.py         free balances for the funding check
     ├── fees.py             fee and price buffer for the funding check
     └── validation.py       checks of single trades
-Shared: config.py (settings), core/errors.py (safe messages), core/types.py (types)
+Shared: config.py (settings), core/errors.py (safe messages), core/debug.py (request
+        times), core/types.py (types)
 ```
 
 Imports point downward. Nothing in `core/` imports `cli.py`.
@@ -77,7 +78,7 @@ CCXT can turn the price of a market order into a different order size, so `execu
 
 ## Logging and Credentials
 
-`cli.main` sets the log levels. `--quiet` keeps warnings and errors, while prompts and the file list are always shown. `--verbose` enables DEBUG only for the `crypto_dca` logger, and `urllib3` is limited to errors, because CCXT and `urllib3` can log keys and signed URLs. `errors.error_text` removes query strings from URLs in exchange errors. The CoinGecko key is sent only as a header and is checked first, so that a malformed key cannot appear in an error. For the same reason, `_check_proxy` refuses a malformed proxy URL.
+`cli.main` sets the log levels. `--quiet` keeps warnings and errors, while prompts and the file list are always shown. `--verbose` enables DEBUG only for the `crypto_dca` logger, and `urllib3` is limited to errors, because CCXT and `urllib3` can log keys and signed URLs. `debug.log_request` logs the operation, duration and error type of each request, but never the error text. `errors.error_text` removes query strings from URLs in exchange errors. The CoinGecko key is sent only as a header and is checked first, so that a malformed key cannot appear in an error. For the same reason, `_check_proxy` refuses a malformed proxy URL.
 
 ## Exit Codes
 

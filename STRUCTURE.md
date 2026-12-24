@@ -17,6 +17,7 @@ src/crypto_dca/
     ├── balances.py        free balances, including Coinbase paging
     ├── fees.py            fee and price buffer for buy orders
     ├── validation.py      checks of single trades
+    ├── debug.py           request times for --verbose
     ├── errors.py          error text without signed URLs
     └── types.py           shared types and CCXT protocols
 tests/                   pytest suite, fixtures in conftest.py
@@ -34,8 +35,9 @@ A local `strategies/` folder and `.env` are private and ignored by Git.
 - Start module-private names with an underscore. Write constants and shared caches in upper case.
 - Load CCXT with `importlib` and cast it to `CCXTModule`. Declare each CCXT method or error class you use in `core/types.py`.
 - Treat YAML values and exchange replies as `object` until checked.
-- Log through the module's `logger`. Messages start with `[*]` for progress, `[+]` for success, `[-]` for a problem or skipped trade, and `[!]` for an important notice.
+- Log through the module's `logger`. Messages start with `[*]` for progress, `[+]` for success, `[-]` for a problem or skipped trade, `[!]` for an important notice, and `[debug]` for a debug message.
 - Pass caught exchange errors through `error_text` before logging them.
+- Wrap each new kind of request in `log_request`.
 
 ## Where to Add New Code
 
@@ -66,7 +68,7 @@ A local `strategies/` folder and `.env` are private and ignored by Git.
 | `test_order_safety.py` | Unclear replies, order check replies, the post-only retry, market order sizes, invalid values |
 | `test_sandbox_mode.py` | Sandbox and live separation, Kraken order checks |
 | `test_pricing_engine.py`, `test_fees.py` | Prices, amounts, CoinGecko, fee buffer |
-| `test_output.py` | Credentials in output, low-funds warnings, CoinGecko key, proxy password |
+| `test_output.py` | Credentials and debug messages in output, low-funds warnings, CoinGecko key, proxy password |
 | `test_examples.py` | Every file in `examples/` |
 
 ## Test Conventions

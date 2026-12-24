@@ -52,7 +52,7 @@ The tool lists the YAML files in `strategies/`. Enter a number to load a file, o
 | Option | Description |
 | --- | --- |
 | `--strategies-dir PATH` | Read strategy files from another folder. |
-| `--verbose`, `-v` | Show debug messages from `crypto-dca`. Exchange requests are not logged, because they contain API keys. |
+| `--verbose`, `-v` | Also show the versions, how long each request took (including CCXT's waits for the rate limit), the type of its error, and which prices came from the cache. Request contents are not shown, because they contain API keys. |
 | `--quiet`, `-q` | Hide information messages, including the funding check details. |
 
 ## Storing your strategies
@@ -152,7 +152,7 @@ Before asking for confirmation, the tool compares your free balances with what t
 - **The trading fee** for your account and the pair, as reported by the exchange. Limit orders with `postOnly: true` use the maker fee, all others the taker fee. No fee is added on exchanges that take the fee from the coins you buy, such as Binance.
 - **0.2% for price changes**, unless `price` is a fixed number.
 
-If the exchange does not report a usable fee, 1% is added instead of both. The check never changes the size of an order.
+If the exchange does not report a usable fee, 1% is added instead of both. After a network error, the exchange is not asked for further fees in the same check. The check never changes the size of an order.
 
 ### Kraken in sandbox mode
 

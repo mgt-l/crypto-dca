@@ -12,9 +12,15 @@ import ccxt
 import pytest
 import requests
 
+from crypto_dca import __version__
 from crypto_dca.cli import main
+from crypto_dca.core.debug import log_request
 from crypto_dca.core.execution import check_balances_and_confirm
-from crypto_dca.core.pricing_engine import get_coingecko_price, prefetch_coingecko_prices
+from crypto_dca.core.pricing_engine import (
+    calculate_dynamic_amount,
+    get_coingecko_price,
+    prefetch_coingecko_prices,
+)
 
 TRADE = (
     "  - {exchange: binance, symbol: BTC/USDC, type: limit, side: buy, amount: 0.002, price: 50000}\n"
@@ -79,7 +85,7 @@ def binance():
         thread.join()
 
 
-@pytest.mark.parametrize("option", ["--verbose", "--quiet"])
+@pytest.mark.parametrize("option", ["--verbose", "--quiet", "--strategies-dir=unused"])
 def test_output_contains_no_credentials(binance, tmp_path, monkeypatch, capsys, option):
     """CCXT and urllib3 log signed requests, at DEBUG and sometimes as warnings."""
     client, received = binance
@@ -88,7 +94,6 @@ def test_output_contains_no_credentials(binance, tmp_path, monkeypatch, capsys, 
     answers = iter(["1", "n"])
 
     def answer(_prompt: str) -> str:
-        logging.getLogger("crypto_dca.core.execution").debug("our debug message")
         return next(answers)
 
     with (
@@ -101,10 +106,63 @@ def test_output_contains_no_credentials(binance, tmp_path, monkeypatch, capsys, 
     assert any("signature=" in path and key == "FAKE-KEY" for path, key in received)
     captured = capsys.readouterr()
     output = captured.out + captured.err
-    assert ("PRE-TRADE FUNDING CHECK" in output) == (option == "--verbose")
-    assert ("our debug message" in output) == (option == "--verbose")
+    assert ("PRE-TRADE FUNDING CHECK" in output) == (option != "--quiet")
+    assert ("[debug]" in output) == (option == "--verbose")
+    if option == "--verbose":
+        assert f"[debug] crypto-dca {__version__}, CCXT {ccxt.__version__}\n" in output
+        assert "[debug] Binance fetch_balance: reply after " in output
     assert "FAKE-" not in output
     assert "signature" not in output
+
+
+def test_verbose_shows_failed_and_cached_requests(mock_exchange, tmp_path, monkeypatch, capsys):
+    """Only the type of an error is shown, because its text can contain a key."""
+    secret = ccxt.ExchangeError("https://api.test/fee?signature=FAKE-SIG apiKey FAKE-KEY")
+    mock_exchange.fetch_trading_fee.side_effect = secret
+    mock_exchange.fetch_ticker.return_value = {"last": 50000.0}
+    mock_exchange.fetch_balance.return_value = {"free": {"USDC": 1000.0}}
+    trade = TRADE.replace("price: 50000", "price: mid_price")
+    (tmp_path / "plan.yaml").write_text("trades:\n" + trade * 2)
+    monkeypatch.setattr("sys.argv", ["crypto-dca", "-v", "--strategies-dir", str(tmp_path)])
+
+    with (
+        _cli_logging(),
+        patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])),
+        patch("builtins.input", side_effect=["1", "y"]),
+    ):
+        main()
+
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    for text in (
+        "Binance fetch_ticker BTC/USDC: reply after ",
+        "Binance fetch_ticker BTC/USDC: from the cache",
+        "Binance fetch_trading_fee BTC/USDC: ExchangeError after ",
+        "Binance fee of BTC/USDC unknown (ExchangeError), adding 1% instead",
+        "Binance fetch_order_book BTC/USDC: from the cache",
+        "Binance create_order BTC/USDC: reply after ",
+    ):
+        assert f"[debug] {text}" in output
+    assert "FAKE-" not in output
+
+
+def test_interrupted_request_is_not_logged_as_a_reply(caplog):
+    with caplog.at_level("DEBUG"), pytest.raises(KeyboardInterrupt):
+        with log_request("Binance", "create_order BTC/USDC"):
+            raise KeyboardInterrupt
+
+    assert "[debug] Binance create_order BTC/USDC: KeyboardInterrupt after " in caplog.text
+
+
+@pytest.mark.parametrize("markets", [{}, {"BTC/USDC": {}}])
+def test_loading_markets_is_logged_only_for_the_first_request(mock_exchange, caplog, markets):
+    mock_exchange.markets = markets
+
+    with caplog.at_level("DEBUG"):
+        calculate_dynamic_amount(mock_exchange, "BTC/USDC", 1, "buy")
+
+    mock_exchange.load_markets.assert_called_once()
+    assert ("Binance load_markets: reply after " in caplog.text) is not bool(markets)
 
 
 @pytest.mark.parametrize(
