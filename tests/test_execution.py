@@ -1052,8 +1052,8 @@ class TestGetExchange:
     ("ticker", "reason"),
     [
         ([ccxt.RequestTimeout("binance GET /ticker")], "RequestTimeout: binance GET /ticker"),
-        ([{"last": None}], "the exchange returned no valid last price"),
-        ([{"last": 0.0}], "the exchange returned no valid last price"),
+        ([{"last": None}], "Binance returned no valid last price for BTC/USDC"),
+        ([{"last": 0.0}], "Binance returned no valid last price for BTC/USDC"),
     ],
 )
 def test_unavailable_price_skips_only_that_trade(tmp_path, monkeypatch, caplog, ticker, reason):
