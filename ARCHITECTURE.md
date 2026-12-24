@@ -39,7 +39,7 @@ Imports point downward. Nothing in `core/` imports `cli.py`.
 
 ## Strategy Validation
 
-A YAML syntax error or an invalid file structure, including a `use_sandbox` value that is not a boolean, raises `ValueError` and stops the whole file. A problem in one trade skips only that trade. `validation.check_trade_values` checks amount, price, deviation limit and params. A limit order needs a price. The loops in `check_balances_and_confirm` and `execute_trades` each check exchange, symbol, side, type and CoinGecko mapping, because either function can be the entry point.
+A YAML syntax error, a duplicate key or an invalid file structure, including a `use_sandbox` value that is not a boolean, raises `ValueError` and stops the whole file. A problem in one trade skips only that trade. `validation.check_trade_values` checks amount, price, deviation limit and params. A limit order needs a price, and a market order must have neither a price nor a param that changes its size (`_MARKET_SIZE_PARAMS`). The loops in `check_balances_and_confirm` and `execute_trades` each check exchange, symbol, side, type and CoinGecko mapping, because either function can be the entry point.
 
 ## Sandbox and Live Modes
 
@@ -62,6 +62,8 @@ A YAML syntax error or an invalid file structure, including a `use_sandbox` valu
 
 `calculate_dynamic_amount` converts a spend amount with the pair's own ticker, then another pair on the same exchange, then CoinGecko. It also applies price protection: the ticker's bid/ask midpoint, or its last price, is compared with CoinGecko, and only a deviation against the user blocks the trade. The order's own limit price is not part of that comparison. `calculate_dynamic_price` reads `best_bid`, `best_ask` and `mid_price` from the order book. Amounts and order-book prices are rounded to the exchange's precision; the value of a fixed price is not changed.
 
+CCXT can turn the price of a market order into a different order size, so `execute_trades` passes none. The exception is a market buy on an exchange whose CCXT options contain `createMarketBuyOrderRequiresPrice`, such as Coinbase or Bybit. It gets the last price from the ticker, and CCXT sends amount times price as the amount to spend. A few exchanges list the setting but take the coin amount, such as OKX. There, CCXT ignores the price.
+
 ## Caches
 
 | Cache | Content | Lifetime |
@@ -80,5 +82,5 @@ A YAML syntax error or an invalid file structure, including a `use_sandbox` valu
 ## Exit Codes
 
 - `0`: the run finished or the user quit or aborted. This includes skipped trades and failed or uncertain orders. Results of individual orders appear only in the log; `execute_trades` returns nothing.
-- `1`: the strategy folder is missing or has no YAML files, or the file has a YAML syntax error or an invalid structure. Uncaught errors also end with `1` and a traceback.
+- `1`: the strategy folder is missing or has no YAML files, or the file has a YAML syntax error, a duplicate key or an invalid structure. Uncaught errors also end with `1` and a traceback.
 - `2`: invalid command-line options, from `argparse`.

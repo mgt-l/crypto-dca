@@ -25,7 +25,7 @@ def _write_eur_buy_strategy(tmp_path, exchange_id="coinbase", price_config=1):
 trades:
   - exchange: {exchange_id}
     symbol: BTC/EUR
-    type: market
+    type: limit
     side: buy
     amount: 1
     price: {price_config}
@@ -694,13 +694,13 @@ class TestPrefetchIntegration:
 trades:
   - exchange: binance
     symbol: BTC/EUR
-    type: market
+    type: limit
     side: buy
     amount: 1
     price: 1
   - exchange: binance
     symbol: ETH/EUR
-    type: market
+    type: limit
     side: buy
     amount: 1
     price: 1
@@ -720,7 +720,7 @@ trades:
     @pytest.mark.parametrize("prefetch_result", [None, RuntimeError("prefetch failed")])
     @patch("crypto_dca.core.execution.prefetch_tickers")
     @patch("crypto_dca.core.execution.fetch_free_balances", return_value={"EUR": 10})
-    @patch("crypto_dca.core.execution.fetch_ticker_cached", return_value={"last": 1})
+    @patch("crypto_dca.core.pricing_engine.fetch_ticker_cached", return_value={"last": 1})
     @patch("crypto_dca.core.execution.initialize_exchange")
     def test_funding_logs_initialization_when_prefetch_is_falsy_or_raises(
         self,
@@ -758,7 +758,7 @@ trades:
         return_value=(["BTC/EUR"], "one ticker was unavailable"),
     )
     @patch("crypto_dca.core.execution.fetch_free_balances", return_value={"EUR": 10})
-    @patch("crypto_dca.core.execution.fetch_ticker_cached", return_value={"last": 1})
+    @patch("crypto_dca.core.pricing_engine.fetch_ticker_cached", return_value={"last": 1})
     @patch("crypto_dca.core.execution.initialize_exchange")
     def test_funding_logs_initialization_prefetch_warning_and_success_in_order(
         self,
@@ -807,7 +807,7 @@ trades:
             trades=[{
                 "exchange": "binance",
                 "symbol": "INVALID",
-                "type": "market",
+                "type": "limit",
                 "side": "buy",
                 "amount": 1,
                 "price": 1,
@@ -831,7 +831,7 @@ trades:
         trade = {
             "exchange": "binance",
             "symbol": "BTC/EUR",
-            "type": "market",
+            "type": "limit",
             "side": "buy",
             "amount": 1,
             "price": 1,
@@ -1157,7 +1157,7 @@ class TestCoinbaseBalanceReader:
     @patch("crypto_dca.core.execution.prefetch_tickers")
     @patch("crypto_dca.core.execution.initialize_exchange")
     @patch("crypto_dca.core.execution.calculate_dynamic_amount")
-    @patch("crypto_dca.core.execution.fetch_ticker_cached")
+    @patch("crypto_dca.core.pricing_engine.fetch_ticker_cached")
     def test_check_balances_calls_prefetch_and_logs(
         self, mock_ticker, mock_amount, mock_init, mock_ticker_prefetch,
         mock_cg_prefetch, mock_exchange, sample_yaml_new_format, caplog
@@ -1182,7 +1182,7 @@ class TestCoinbaseBalanceReader:
     @patch("crypto_dca.core.execution.prefetch_tickers")
     @patch("crypto_dca.core.execution.initialize_exchange")
     @patch("crypto_dca.core.execution.calculate_dynamic_amount")
-    @patch("crypto_dca.core.execution.fetch_ticker_cached")
+    @patch("crypto_dca.core.pricing_engine.fetch_ticker_cached")
     def test_check_balances_returns_valid_trades_without_input_in_non_interactive_mode(
         self, mock_ticker, mock_amount, mock_init, mock_ticker_prefetch,
         mock_cg_prefetch, mock_exchange, sample_yaml_new_format
@@ -1204,7 +1204,7 @@ class TestCoinbaseBalanceReader:
     @patch("crypto_dca.core.execution.prefetch_tickers")
     @patch("crypto_dca.core.execution.initialize_exchange")
     @patch("crypto_dca.core.execution.calculate_dynamic_amount")
-    @patch("crypto_dca.core.execution.fetch_ticker_cached")
+    @patch("crypto_dca.core.pricing_engine.fetch_ticker_cached")
     def test_check_balances_returns_valid_trades_on_confirm(
         self, mock_ticker, mock_amount, mock_init, mock_ticker_prefetch,
         mock_cg_prefetch, mock_exchange, sample_yaml_new_format
@@ -1227,7 +1227,7 @@ class TestCoinbaseBalanceReader:
     @patch("crypto_dca.core.execution.prefetch_tickers")
     @patch("crypto_dca.core.execution.initialize_exchange")
     @patch("crypto_dca.core.execution.calculate_dynamic_amount")
-    @patch("crypto_dca.core.execution.fetch_ticker_cached")
+    @patch("crypto_dca.core.pricing_engine.fetch_ticker_cached")
     def test_check_balances_separator_sequence_on_failure(
         self, mock_ticker, mock_amount, mock_init, mock_ticker_prefetch,
         mock_cg_prefetch, mock_exchange, sample_yaml_new_format, caplog
@@ -1543,3 +1543,19 @@ trades:
     clients["binance"].create_order.assert_not_called()
     clients["kraken"].create_order.assert_called_once()
     assert f"SKIPPED: Could not get the price of BTC/USDC on Binance: {reason}" in caplog.text
+
+
+def test_merge_keys_and_repeated_keys_in_different_trades_are_accepted(tmp_path):
+    """Overriding a merged field is not a duplicate key."""
+    strategy = tmp_path / "plan.yaml"
+    strategy.write_text(
+        "trades:\n"
+        + "  - &base {exchange: binance, symbol: BTC/USDC, amount: 1}\n"
+        + "  - &other {<<: *base, amount: 2}\n"
+        + "  - {<<: *other, amount: 3}\n"
+    )
+
+    _, trades, _ = parse_strategy_file(str(strategy))
+
+    assert [trade["amount"] for trade in trades] == [1, 2, 3]
+    assert {trade["symbol"] for trade in trades} == {"BTC/USDC"}

@@ -16,6 +16,7 @@ class Exchange(Protocol):
     id: str
     has: Mapping[str, object]
     markets: Mapping[str, object]
+    options: Mapping[str, object]
     isSandboxModeEnabled: bool
 
     def fetch_ticker(self, symbol: str) -> Ticker: ...

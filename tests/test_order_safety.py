@@ -46,6 +46,17 @@ POST_ONLY = {
 UNCERTAIN = "may or may not have been placed. Check the exchange before running again."
 
 
+MARKET = {
+    "id": "BTCUSDC", "symbol": "BTC/USDC", "base": "BTC", "quote": "USDC",
+    "baseId": "BTC", "quoteId": "USDC", "type": "spot", "spot": True, "margin": False,
+    "swap": False, "future": False, "option": False, "contract": False, "active": True,
+    "darkpool": False,
+    "precision": {"amount": 1e-8, "price": 0.1},
+    "limits": {"amount": {}, "price": {}, "cost": {}},
+    "info": {"orderTypes": ["LIMIT", "LIMIT_MAKER", "MARKET"]},
+}
+
+
 def _reply(status: int, body: str) -> requests.Response:
     response = requests.Response()
     response.status_code = status
@@ -70,15 +81,7 @@ def send(monkeypatch):
         client.options.update(enableUnifiedMargin=False, enableUnifiedAccount=True)
         # Older CCXT versions count decimal places for Binance.
         client.precisionMode = ccxt.TICK_SIZE
-        client.set_markets([{
-            "id": "BTCUSDC", "symbol": "BTC/USDC", "base": "BTC", "quote": "USDC",
-            "baseId": "BTC", "quoteId": "USDC", "type": "spot", "spot": True, "margin": False,
-            "swap": False, "future": False, "option": False, "contract": False, "active": True,
-            "darkpool": False,
-            "precision": {"amount": 1e-8, "price": 0.1},
-            "limits": {"amount": {}, "price": {}, "cost": {}},
-            "info": {"orderTypes": ["LIMIT", "LIMIT_MAKER"]},
-        }])
+        client.set_markets([MARKET])
         remaining = iter(replies)
         orders = 0
 
@@ -122,6 +125,31 @@ def send(monkeypatch):
         return orders
 
     return _send
+
+
+@pytest.fixture
+def market_client(monkeypatch):
+    """Return a real CCXT client with a fixed ticker, and the orders that it tries to send."""
+
+    def _client(exchange_id: str, ticker: dict[str, object]):
+        client = getattr(ccxt, exchange_id)(
+            {"apiKey": "key", "secret": "c2VjcmV0", "enableRateLimit": False}
+        )
+        client.options.update(enableUnifiedMargin=False, enableUnifiedAccount=False)
+        client.precisionMode = ccxt.TICK_SIZE
+        client.set_markets([MARKET])
+        sent: list[str] = []
+
+        def request(_method, url, data=None, **_kwargs):
+            sent.append(f"{url} {data.decode() if isinstance(data, bytes) else data}")
+            raise requests.exceptions.ConnectionError("stopped by the test")
+
+        monkeypatch.setattr(client, "session", MagicMock(request=request))
+        monkeypatch.setattr(client, "fetch_ticker", lambda _symbol: ticker)
+        client.has["fetchTickers"] = False
+        return client, sent
+
+    return _client
 
 
 UNCLEAR_REPLIES = [
@@ -433,17 +461,128 @@ def test_invalid_value_skips_only_that_trade(
     http_get.assert_not_called()
 
 
-def test_unknown_price_text_is_refused_for_market_orders(mock_exchange, caplog):
-    """Some exchanges use the price of a market order to calculate its size."""
-    trade = {
-        "exchange": "binance", "symbol": "BTC/USDC", "type": "market", "side": "buy",
-        "amount": 0.01, "price": "mid_prise",
-    }
-    with patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])):
-        execute_trades(validated_config=ValidatedConfig(trades=[trade], use_sandbox=True))
+@pytest.mark.parametrize("path", ["cli", "funding_check", "execute_trades"])
+@pytest.mark.parametrize("price", ["50000", "'50000'", "mid_price", "mid_prise"])
+def test_market_order_with_a_price_is_skipped(
+    mock_exchange, tmp_path, monkeypatch, caplog, path, price
+):
+    """Some exchanges use the price to calculate the size of the order."""
+    trade = "  - {exchange: binance, symbol: %s, type: market, side: buy, amount: 0.01%s}\n"
+    strategy = tmp_path / "plan.yaml"
+    strategy.write_text(
+        "trades:\n" + trade % ("ETH/USDC", f", price: {price}") + trade % ("BTC/USDC", "")
+    )
+    monkeypatch.setattr("sys.argv", ["crypto-dca", "--quiet", "--strategies-dir", str(tmp_path)])
+    mock_exchange.has = {}
 
-    mock_exchange.create_order.assert_not_called()
-    assert "SKIPPED: BTC/USDC on Binance. 'price' must be" in caplog.text
+    with (
+        patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])),
+        patch("builtins.input", side_effect=["1", "y"]),
+        caplog.at_level("WARNING"),
+    ):
+        if path == "cli":
+            main()
+        elif path == "execute_trades":
+            execute_trades(config_file=str(strategy))
+        else:
+            validated = check_balances_and_confirm(str(strategy), interactive=False)
+            assert validated is not None
+            assert [trade["symbol"] for trade in validated.trades] == ["BTC/USDC"]
+
+    sent = [call.kwargs["symbol"] for call in mock_exchange.create_order.call_args_list]
+    assert sent == ([] if path == "funding_check" else ["BTC/USDC"])
+    assert caplog.text.count("SKIPPED: ETH/USDC on Binance. 'price' is not allowed for market") == 1
+
+
+@pytest.mark.parametrize(
+    ("exchange_id", "side", "size"),
+    [
+        ("binance", "buy", "quantity=1000"),
+        ("binance", "sell", "quantity=1000"),
+        ("kraken", "buy", "volume=1000"),
+        # These exchanges need the amount to spend, which CCXT calculates with a price.
+        ("coinbase", "buy", '"quote_size":"100"'),
+        ("coinbase", "sell", '"base_size":"1000"'),
+        ("poloniex", "buy", '"amount":"100"'),
+        ("poloniex", "sell", '"quantity":"1000"'),
+        ("bigone", "buy", '"amount":"100"'),
+        # A classic Bybit account always takes the amount to spend.
+        ("bybit", "buy", '"qty":"100"'),
+        ("bybit", "sell", '"qty":"1000"'),
+    ],
+)
+def test_market_order_spends_the_configured_amount(
+    market_client, caplog, exchange_id, side, size
+):
+    """The size that CCXT sends for 100 USDC at a last price of 0.1."""
+    caplog.set_level("INFO")
+    client, sent = market_client(exchange_id, {"last": 0.1})
+    trade = {
+        "exchange": exchange_id, "symbol": "BTC/USDC", "type": "market", "side": side,
+        "amount": "100 USDC",
+    }
+    with patch("crypto_dca.core.execution.initialize_exchange", return_value=(client, [])):
+        execute_trades(validated_config=ValidatedConfig(trades=[trade], use_sandbox=False))
+
+    assert len(sent) == 1
+    assert size in sent[0].replace('": "', '":"')
+    # The amount to spend is shown if CCXT sends it instead of the coin amount.
+    assert ("Spending about 100 USDC" in caplog.text) is ("100" in size and "1000" not in size)
+
+
+@pytest.mark.parametrize("path", ["funding_check", "execute_trades"])
+@pytest.mark.parametrize(
+    ("exchange_id", "params"),
+    [
+        ("bybit", "{cost: }"),
+        ("coinbase", "{cost: 5000}"),
+        ("coinbaseexchange", "{funds: 5000}"),
+        ("bybit", "{marketUnit: baseCoin}"),
+        ("binance", "{quoteOrderQty: 5000}"),
+        ("okx", "{tgtCcy: quote_ccy}"),
+        ("upbit", "{price: 50000}"),
+        ("coinbase", "{createMarketBuyOrderRequiresPrice: false}"),
+        ("coinbase", "{defaultCreateMarketBuyOrderRequiresPrice: false}"),
+    ],
+)
+def test_params_cannot_change_the_size_of_a_market_order(
+    market_client, tmp_path, caplog, path, exchange_id, params
+):
+    """Each of these can make CCXT send a wrong size, or 100 coins instead of 100 USDC."""
+    client, sent = market_client(exchange_id, {"last": 0.1})
+    strategy = tmp_path / "plan.yaml"
+    strategy.write_text(
+        f"trades:\n  - exchange: {exchange_id}\n    symbol: BTC/USDC\n    type: market\n"
+        + f"    side: buy\n    amount: 100 USDC\n    params: {params}\n"
+    )
+    with (
+        patch("crypto_dca.core.execution.initialize_exchange", return_value=(client, [])),
+        caplog.at_level("WARNING"),
+    ):
+        if path == "funding_check":
+            validated = check_balances_and_confirm(str(strategy), interactive=False)
+            assert validated is not None and validated.trades == []
+        else:
+            execute_trades(config_file=str(strategy))
+
+    assert sent == []
+    name = params.strip("{}").split(":")[0]
+    assert f"'params' must not contain {name} for market orders" in caplog.text
+
+
+@pytest.mark.parametrize("last", [None, 0, float("nan"), float("inf"), True])
+def test_market_buy_is_skipped_without_a_usable_price(market_client, caplog, last):
+    client, sent = market_client("coinbase", {"last": last})
+    trade = {
+        "exchange": "coinbase", "symbol": "BTC/USDC", "type": "market", "side": "buy",
+        "amount": 0.002,
+    }
+    with patch("crypto_dca.core.execution.initialize_exchange", return_value=(client, [])):
+        execute_trades(validated_config=ValidatedConfig(trades=[trade], use_sandbox=False))
+
+    assert sent == []
+    assert "SKIPPED: Could not get the price of BTC/USDC on Coinbase" in caplog.text
+    assert UNCERTAIN not in caplog.text
 
 
 @pytest.mark.parametrize("path", ["funding_check", "execute_trades"])
