@@ -93,7 +93,15 @@ def main():
             logging.info("\n[*] No valid trades to execute (all trades failed pre-checks).")
         else:
             logging.info("\n[*] Starting trade execution...")
-            execute_trades(validated_config=confirmed_trades)
+            try:
+                execute_trades(validated_config=confirmed_trades)
+            except KeyboardInterrupt:
+                # A traceback would hide the warning about an interrupted order.
+                logging.error(
+                    "\n[!] Interrupted. The remaining trades were not executed. "
+                    + "Check the exchange for orders already placed before running again."
+                )
+                raise SystemExit(130) from None
     else:
         logging.info("\n[*] Exiting script.")
 
