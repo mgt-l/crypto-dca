@@ -6,7 +6,7 @@ import threading
 import requests
 import logging
 from collections.abc import Mapping
-from typing import cast
+from typing import TypeGuard, cast
 from urllib.parse import unquote
 from cachetools import cached, TTLCache
 from requests.utils import get_environ_proxies, select_proxy
@@ -104,11 +104,18 @@ def fetch_ticker_cached(exchange: Exchange, symbol: str) -> Ticker:
     return exchange.fetch_ticker(symbol)
 
 
+def _is_valid_price(price: object) -> TypeGuard[Number]:
+    """Return whether a price can be used. Comparisons with NaN would pass the price protection."""
+    return (
+        isinstance(price, (int, float)) and not isinstance(price, bool) and 0 < price < math.inf
+    )
+
+
 def fetch_last_price(exchange: Exchange, symbol: str) -> Number:
     """Return the last price from the cached ticker, or raise an error if it is unusable."""
     price = fetch_ticker_cached(exchange, symbol).get('last')
-    if isinstance(price, bool) or not isinstance(price, (int, float)) or not 0 < price < math.inf:
-        raise ValueError("the exchange returned no valid last price")
+    if not _is_valid_price(price):
+        raise ValueError(f"{exchange.id.capitalize()} returned no valid last price for {symbol}")
     return price
 
 
@@ -196,9 +203,12 @@ def prefetch_coingecko_prices(
         for coin_id, raw_prices in data.items():
             prices = cast(Mapping[str, object], raw_prices)
             for currency, price in prices.items():
+                if not _is_valid_price(price):
+                    # Requested again for the trade that needs it, which reports the problem.
+                    continue
                 key = f"{coin_id}_{currency}"
                 with PRICE_LOCK:
-                    PRICE_CACHE[key] = float(cast(Number | str, price))
+                    PRICE_CACHE[key] = float(price)
                 
                 # Reconstruct the original requested ticker for readable logging
                 base = id_to_base.get(coin_id, coin_id.upper())
@@ -259,18 +269,18 @@ def get_coingecko_price(
         
         prices = cast(Mapping[str, object], data[coin_id])
         price = prices[cg_target]
-        if isinstance(price, bool):
-            raise ValueError("CoinGecko price must not be a boolean")
+        if not _is_valid_price(price):
+            raise ValueError(f"CoinGecko returned an invalid price: {price!r}")
         
         # Cache the price for subsequent lookups in this session
         with PRICE_LOCK:
-            PRICE_CACHE[cache_key] = float(cast(Number | str, price))
+            PRICE_CACHE[cache_key] = float(price)
         
         # Respect CoinGecko rate limits (10s for free tier, instant with API key)
         if _COINGECKO_KEY_HEADER not in headers:
             time.sleep(10.0)
         
-        return float(cast(Number | str, price))
+        return float(price)
         
     except requests.exceptions.Timeout:
         logger.error(f"CoinGecko price fetch timed out for {base_coin}/{target_currency} after 10 seconds.")
@@ -369,15 +379,13 @@ def calculate_dynamic_amount(
         # Level 1: Exact pair — target currency matches the quote coin
         if target_currency == quote_coin:
             logger.info(f"[*] Calculating dynamic amount for {amount_config} via native {exchange.id.capitalize()} ticker ({symbol})...")
-            ticker = fetch_ticker_cached(exchange, symbol)
-            current_price = cast(Number, ticker['last'])
+            current_price = fetch_last_price(exchange, symbol)
             
         # Level 2: Alternate pair — exchange supports the target currency with a different quote
         elif f"{base_coin}/{target_currency}" in exchange.markets:
             alt_symbol = f"{base_coin}/{target_currency}"
             logger.info(f"[*] Calculating dynamic amount for {amount_config} via native {exchange.id.capitalize()} ticker ({alt_symbol})...")
-            ticker = fetch_ticker_cached(exchange, alt_symbol)
-            current_price = cast(Number, ticker['last'])
+            current_price = fetch_last_price(exchange, alt_symbol)
             
         # Level 3: CoinGecko fallback — exchange doesn't support the target currency
         else:
@@ -404,7 +412,7 @@ def calculate_dynamic_amount(
             ask = cast(Number, ask_value)
             exec_price = (bid + ask) / 2
         else:
-            exec_price = cast(Number, exec_ticker['last'])
+            exec_price = fetch_last_price(exchange, symbol)
         
         cg_check_price = get_coingecko_price(base_coin, quote_coin, coingecko_ids)
         

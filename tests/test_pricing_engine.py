@@ -385,7 +385,7 @@ class TestGetCoinGeckoPrice:
     @patch("crypto_dca.core.pricing_engine.HTTP_SESSION.get")
     def test_rejects_boolean_price_without_caching(self, mock_get, value):
         mock_get.return_value.json.return_value = {"bitcoin": {"eur": value}}
-        with pytest.raises(Exception, match="boolean"):
+        with pytest.raises(Exception, match="CoinGecko returned an invalid price"):
             get_coingecko_price("BTC", "EUR")
         assert not PRICE_CACHE
 

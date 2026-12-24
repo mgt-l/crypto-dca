@@ -641,3 +641,71 @@ def test_quoted_price_is_a_fixed_price_and_market_orders_need_none(
     sent_price = mock_exchange.create_order.call_args.kwargs["price"]
     assert sent_price == sent
     assert not isinstance(sent_price, str)
+
+
+@pytest.mark.parametrize("path", ["cli", "execute_trades"])
+@pytest.mark.parametrize("side", ["buy", "sell"])
+@pytest.mark.parametrize(
+    ("source", "price"),
+    [
+        *(("coingecko", price) for price in (float("nan"), float("inf"), -1, 0, True, None)),
+        *(("ticker", price) for price in (float("nan"), None)),
+    ],
+)
+def test_invalid_price_does_not_pass_price_protection(
+    mock_exchange, tmp_path, monkeypatch, caplog, path, side, source, price
+):
+    """Only the trade with the invalid price is skipped."""
+    monkeypatch.setenv("COINGECKO_API_KEY", "test")  # no pause after requests
+    prices = {"bitcoin": {"usd": 50000.0}, "ethereum": {"usd": 50000.0}}
+    tickers = {"BTC/USDC": {"last": 50000.0}, "ETH/USDC": {"last": 50000.0}}
+    if source == "coingecko":
+        prices["bitcoin"]["usd"] = price
+        reason = f"CoinGecko returned an invalid price: {price!r}"
+    else:
+        tickers["BTC/USDC"]["last"] = price
+        reason = "Binance returned no valid last price for BTC/USDC"
+    mock_exchange.fetch_ticker.side_effect = lambda symbol: tickers[symbol]
+    trade = (
+        "  - {exchange: binance, symbol: %s, type: limit, side: %s, amount: 0.01, "
+        "price: 50000, max_price_deviation: 0.03}\n"
+    )
+    strategy = tmp_path / "plan.yaml"
+    strategy.write_text("trades:\n" + trade % ("BTC/USDC", side) + trade % ("ETH/USDC", side))
+    monkeypatch.setattr("sys.argv", ["crypto-dca", "--quiet", "--strategies-dir", str(tmp_path)])
+
+    with (
+        patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])),
+        patch("crypto_dca.core.pricing_engine.HTTP_SESSION.get") as get,
+        patch("builtins.input", side_effect=["1", "y"]),
+        caplog.at_level("WARNING"),
+    ):
+        get.return_value.json.return_value = prices
+        if path == "cli":
+            main()
+        else:
+            execute_trades(config_file=str(strategy))
+
+    sent = [call.kwargs["symbol"] for call in mock_exchange.create_order.call_args_list]
+    assert sent == ["ETH/USDC"]
+    assert "BTC/USDC" in caplog.text
+    assert reason in caplog.text
+
+
+@pytest.mark.parametrize("amount", ["100 USDC", "100 EUR"])
+def test_invalid_last_price_is_not_used_for_the_amount(mock_exchange, caplog, amount):
+    mock_exchange.markets = {"BTC/USDC": {}, "BTC/EUR": {}}
+    mock_exchange.fetch_ticker.return_value = {"last": float("nan")}
+    trade = {
+        "exchange": "binance", "symbol": "BTC/USDC", "type": "limit", "side": "buy",
+        "amount": amount, "price": 50000,
+    }
+    with (
+        patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])),
+        patch("crypto_dca.core.execution.prefetch_coingecko_prices", return_value=[]),
+    ):
+        execute_trades(validated_config=ValidatedConfig(trades=[trade], use_sandbox=False))
+
+    mock_exchange.create_order.assert_not_called()
+    pair = "BTC/" + amount.split()[1]
+    assert f"Binance returned no valid last price for {pair}" in caplog.text
