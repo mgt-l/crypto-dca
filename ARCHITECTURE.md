@@ -57,7 +57,7 @@ A YAML syntax error, a duplicate key or an invalid file structure, including a `
 - **One exit:** `_create_order` contains the only call to CCXT's `create_order`. It raises `_OrderRefused` before sending if the params enable CCXT's own retries, if a sandbox Kraken order lacks `validate: true`, or if an order check has params outside `_ORDER_CHECK_PARAMS`.
 - **Success:** an order needs an ID in the reply. Without one, `_create_order` raises `BadResponse`, and the outcome counts as unknown. Order checks return no ID and pass only if the reply contains Kraken's description of the order (`info.descr.order`). Otherwise the check is reported as not confirmed.
 - **One retry:** `execute_trades` resends only a `mid_price` order with `postOnly` that `_is_post_only_rejection` recognizes as refused. It uses `best_bid` for buys or `best_ask` for sells from a new order book, once, or skips the retry if that book is unavailable, and also goes through `_create_order`.
-- **Unknown outcome:** `_report_order_error` says that nothing was placed only for local refusals, insufficient funds and failed order checks. Every other error warns that the order may have been placed, because CCXT error types do not reliably separate rejections from timeouts.
+- **Unknown outcome:** `_report_order_error` says that nothing was placed only for local refusals, insufficient funds and failed order checks. Every other error warns that the order may have been placed, because CCXT error types do not reliably separate rejections from timeouts. Ctrl-C during an order shows the same warning and then stops the run.
 
 ## Pricing and Sizing
 
@@ -85,3 +85,4 @@ CCXT can turn the price of a market order into a different order size, so `execu
 - `0`: the run finished or the user quit or aborted. This includes skipped trades and failed or uncertain orders. Results of individual orders appear only in the log; `execute_trades` returns nothing.
 - `1`: the strategy folder is missing or has no YAML files, or the file has a YAML syntax error, a duplicate key or an invalid structure. Uncaught errors also end with `1` and a traceback.
 - `2`: invalid command-line options, from `argparse`.
+- `130`: Ctrl-C. Before the trades are executed, Python also shows a traceback.

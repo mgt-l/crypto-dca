@@ -305,6 +305,7 @@ def _create_order(
             raise _OrderRefused(f"The param {name} could place an order more than once. Remove it.")
     validate_only = is_validate_only(exchange_id, use_sandbox)
     is_order_check = _is_order_check(exchange_id, params)
+    sent_params = params
     if validate_only and not is_order_check:
         raise _OrderRefused("Refusing to place a real order in sandbox mode.")
     if is_order_check:
@@ -315,12 +316,17 @@ def _create_order(
                 + f"{', '.join(sorted(_ORDER_CHECK_PARAMS))}. Remove: {', '.join(unsupported)}."
             )
         # CCXT would encode True as "True", but Kraken documents "true".
-        params = {**params, 'validate': 'true'}
+        sent_params = {**params, 'validate': 'true'}
 
-    with log_request(exchange_id.capitalize(), f"create_order {symbol}"):
-        order = exchange.create_order(
-            symbol=symbol, type=type, side=side, amount=amount, price=price, params=params
-        )
+    try:
+        with log_request(exchange_id.capitalize(), f"create_order {symbol}"):
+            order = exchange.create_order(
+                symbol=symbol, type=type, side=side, amount=amount, price=price, params=sent_params
+            )
+    except KeyboardInterrupt as error:
+        # The callers handle only exceptions after which the run can continue.
+        _report_order_error(error, exchange_id, side, symbol, params)
+        raise
     if is_order_check:
         if not _is_check_confirmed(order):
             raise ccxt.BadResponse("The reply does not describe the checked order.")
@@ -338,7 +344,7 @@ def _short_error_text(error: Exception) -> str:
 
 
 def _report_order_error(
-    error: Exception, exchange_id: str, side: str, symbol: str, params: Mapping[str, object]
+    error: BaseException, exchange_id: str, side: str, symbol: str, params: Mapping[str, object]
 ) -> None:
     """Warn about a failed order without claiming that it was not placed.
 
@@ -360,7 +366,8 @@ def _report_order_error(
                 f"[-] The {order} order on {name} may or may not have been placed. "
                 + "Check the exchange before running again."
             )
-        logger.warning(f"    Details: {_short_error_text(error)}")
+        details = _short_error_text(error) if isinstance(error, Exception) else "interrupted"
+        logger.warning(f"    Details: {details}")
     logger.info("")
     logger.info("="*45)
 

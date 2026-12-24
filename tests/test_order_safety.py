@@ -709,3 +709,69 @@ def test_invalid_last_price_is_not_used_for_the_amount(mock_exchange, caplog, am
     mock_exchange.create_order.assert_not_called()
     pair = "BTC/" + amount.split()[1]
     assert f"Binance returned no valid last price for {pair}" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("price", "effects"),
+    [
+        pytest.param(50000, [KeyboardInterrupt], id="order"),
+        pytest.param("mid_price", [ccxt.InvalidOrder("post only"), KeyboardInterrupt], id="retry"),
+    ],
+)
+def test_interrupted_order_is_reported_as_uncertain(
+    mock_exchange, tmp_path, monkeypatch, caplog, price, effects
+):
+    """The order may have been placed, so the user must check before running again."""
+    mock_exchange.create_order.side_effect = effects
+    mock_exchange.fetch_balance.return_value = {"free": {"USDC": 5000.0}}
+    trade = (
+        "  - {exchange: binance, symbol: BTC/USDC, type: limit, side: buy, amount: 0.01, "
+        f"price: {price}, params: {{postOnly: true}}}}\n"
+    )
+    (tmp_path / "plan.yaml").write_text("trades:\n" + trade * 2)
+    monkeypatch.setattr("sys.argv", ["crypto-dca", "--quiet", "--strategies-dir", str(tmp_path)])
+
+    with (
+        patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])),
+        patch("builtins.input", side_effect=["1", "y"]),
+        caplog.at_level("WARNING"),
+        pytest.raises(SystemExit) as stop,
+    ):
+        main()
+
+    assert stop.value.code == 130
+    assert mock_exchange.create_order.call_count == len(effects)
+    assert caplog.text.count(f"The BUY BTC/USDC order on Binance {UNCERTAIN}") == 1
+    assert "were not executed. Check the exchange for orders already placed" in caplog.text
+
+
+def test_interrupted_order_check_says_that_nothing_was_placed(mock_exchange, caplog):
+    mock_exchange.create_order.side_effect = KeyboardInterrupt
+    trade = {
+        "exchange": "kraken", "symbol": "BTC/USDC", "type": "limit", "side": "buy",
+        "amount": 0.01, "price": 50000, "params": {"validate": True},
+    }
+    with (
+        patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        execute_trades(validated_config=ValidatedConfig(trades=[trade], use_sandbox=False))
+
+    assert "Kraken did not confirm the order check for BUY BTC/USDC. No order was placed." in caplog.text
+    assert UNCERTAIN not in caplog.text
+
+
+def test_interrupt_before_an_order_is_not_reported_as_uncertain(mock_exchange, caplog):
+    mock_exchange.fetch_order_book.side_effect = KeyboardInterrupt
+    trade = {
+        "exchange": "binance", "symbol": "BTC/USDC", "type": "limit", "side": "buy",
+        "amount": 0.01, "price": "mid_price",
+    }
+    with (
+        patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        execute_trades(validated_config=ValidatedConfig(trades=[trade], use_sandbox=False))
+
+    mock_exchange.create_order.assert_not_called()
+    assert UNCERTAIN not in caplog.text
