@@ -1,9 +1,11 @@
 import logging
 import re
+import reprlib
 import yaml
 import importlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections.abc import Mapping
+from types import MappingProxyType
 from typing import NamedTuple, cast, override
 from crypto_dca.config import COINGECKO_IDS
 from crypto_dca.core.balances import fetch_free_balances
@@ -12,6 +14,7 @@ from crypto_dca.core.errors import error_text
 from crypto_dca.core.exchange_setup import (
     VALIDATE_ONLY_EXCHANGES,
     initialize_exchange,
+    is_supported_exchange,
     is_validate_only,
 )
 from crypto_dca.core.fees import TradingFees, estimate_buy_buffer
@@ -36,6 +39,13 @@ class ValidatedConfig(NamedTuple):
     trades: Trades
     use_sandbox: bool
     coingecko_ids: Mapping[str, str] = COINGECKO_IDS
+    credentials: Mapping[str, str] = MappingProxyType({})
+
+
+_CONFIG_FIELDS = ("use_sandbox", "coingecko_ids", "credentials")
+
+# Used as the first part of environment variable names.
+_CREDENTIALS_NAME = re.compile(r"[A-Za-z0-9_]+")
 
 
 # Slugs are joined into a comma-separated CoinGecko query.
@@ -67,6 +77,40 @@ def _merge_coingecko_ids(overrides: object) -> dict[str, str]:
             )
         custom[key] = slug
     return {**COINGECKO_IDS, **custom}
+
+
+def _parse_credentials(value: object) -> dict[str, str]:
+    """Return the credentials name per exchange ID in lower case.
+
+    Every mistake is refused, because orders could otherwise go to the default account.
+    """
+    if not isinstance(value, Mapping):
+        raise ValueError("Invalid 'credentials': expected a mapping of exchange IDs to names.")
+
+    credentials: dict[str, str] = {}
+    for exchange, name in cast(Mapping[object, object], value).items():
+        if not isinstance(exchange, str) or not is_supported_exchange(exchange):
+            raise ValueError(
+                f"Invalid 'credentials': unsupported exchange ID {reprlib.repr(exchange)}."
+            )
+        exchange_id = exchange.lower()
+        if exchange_id in credentials:
+            raise ValueError(f"Invalid 'credentials': {exchange_id!r} is listed more than once.")
+        # The value is not shown, because it could be a key that was entered by mistake.
+        if not isinstance(name, str) or not _CREDENTIALS_NAME.fullmatch(name):
+            hint = "" if isinstance(name, str) else " Put a name such as 123 or on in quotes."
+            raise ValueError(
+                f"Invalid 'credentials': the entry for {exchange_id!r} must be a name of letters, "
+                + f"digits and underscores, such as binance_dca.{hint} Keep the API key itself in "
+                + "the environment or .env file."
+            )
+        credentials[exchange_id] = name
+    return credentials
+
+
+def _is_credentials_misplaced(trade: Mapping[str, object]) -> bool:
+    params = trade.get('params')
+    return 'credentials' in trade or (isinstance(params, Mapping) and 'credentials' in params)
 
 
 def _yaml_error_text(error: yaml.YAMLError, text: str) -> str:
@@ -106,8 +150,8 @@ class _StrategyLoader(yaml.SafeLoader):
         return node
 
 
-def parse_strategy_file(config_file: str) -> tuple[bool, Trades, dict[str, str]]:
-    """Return the sandbox flag, trades, and CoinGecko mapping."""
+def parse_strategy_file(config_file: str) -> tuple[bool, Trades, dict[str, str], dict[str, str]]:
+    """Return the sandbox flag, trades, CoinGecko mapping and credentials names."""
     with open(config_file, 'r') as file:
         text = file.read()
     try:
@@ -141,7 +185,17 @@ def parse_strategy_file(config_file: str) -> tuple[bool, Trades, dict[str, str]]
             raise ValueError("Invalid strategy file: each entry in 'trades' must be a mapping.")
         trades.append(cast(dict[str, object], trade))
 
+    if 'credentials' in data_dict or any(_is_credentials_misplaced(trade) for trade in trades):
+        raise ValueError("Invalid strategy file: 'credentials' belongs under 'config'.")
+
     config = cast(Mapping[str, object], config_value)
+    # A misspelled field would otherwise be ignored, and the default used instead.
+    for field in config:
+        if field not in _CONFIG_FIELDS:
+            raise ValueError(
+                f"Invalid strategy file: unknown field {reprlib.repr(field)} under 'config'. "
+                + f"Expected {', '.join(_CONFIG_FIELDS)}."
+            )
     use_sandbox = config.get('use_sandbox', True)
     # A blank or misspelled value must never select production.
     if not isinstance(use_sandbox, bool):
@@ -151,7 +205,16 @@ def parse_strategy_file(config_file: str) -> tuple[bool, Trades, dict[str, str]]
         )
     coingecko_ids = _merge_coingecko_ids(config.get('coingecko_ids', {}))
 
-    return use_sandbox, trades, coingecko_ids
+    credentials = _parse_credentials(config.get('credentials', {}))
+    # Probably a wrong exchange ID, whose trades would use the default keys.
+    for exchange_id in credentials.keys() - {str(trade.get('exchange')).lower() for trade in trades}:
+        raise ValueError(
+            f"Invalid 'credentials': no trade uses the exchange {exchange_id!r}. "
+            + "Correct or remove the entry."
+        )
+
+    return use_sandbox, trades, coingecko_ids, credentials
+
 
 def collect_coingecko_requests(trades: Trades) -> list[tuple[str, str]]:
     """Return the (coin, currency) prices that valid trades may need from CoinGecko.
@@ -179,20 +242,27 @@ def _prefetch_coingecko(trades: Trades, coingecko_ids: Mapping[str, str]) -> Non
 
 
 def get_exchange(
-    exch_id: str, use_sandbox: bool, exchanges: dict[str, Exchange | None]
+    exch_id: str,
+    use_sandbox: bool,
+    exchanges: dict[str, Exchange | None],
+    credentials: Mapping[str, str],
 ) -> Exchange | None:
     """Return the client from `exchanges`, or initialize it and log its setup messages once.
 
     The messages are warnings if there is no client, because its trades will be skipped.
     """
     if exch_id not in exchanges:
-        if is_validate_only(exch_id, use_sandbox):
-            exchange, messages = initialize_exchange(exch_id, use_sandbox, validate_only=True)
-        else:
-            exchange, messages = initialize_exchange(exch_id, use_sandbox)
+        exchange, messages = initialize_exchange(
+            exch_id,
+            use_sandbox,
+            credentials.get(exch_id),
+            validate_only=is_validate_only(exch_id, use_sandbox),
+        )
         exchanges[exch_id] = exchange
         for message in messages:
             logger.log(logging.INFO if exchange else logging.WARNING, message)
+        if exchange and exch_id in credentials:
+            logger.info(f"[*] {exch_id.capitalize()} uses the API key chosen with 'credentials'.")
     return exchanges[exch_id]
 
 
@@ -377,7 +447,7 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
     
     while True:
         # Reload on each iteration to support 'r' (re-check) without restarting
-        use_sandbox, trades, coingecko_ids = parse_strategy_file(config_file)
+        use_sandbox, trades, coingecko_ids, credentials = parse_strategy_file(config_file)
 
         valid_trades: Trades = []
         logger.info("="*45)
@@ -408,7 +478,7 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
             order_type = cast(str, trade['type'])
             base_coin, quote_coin = symbol.split('/')
 
-            exchange = get_exchange(exch_id, use_sandbox, exchanges)
+            exchange = get_exchange(exch_id, use_sandbox, exchanges, credentials)
             if not exchange:
                 config_errors = True
                 continue
@@ -532,6 +602,7 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                 trades=valid_trades,
                 use_sandbox=use_sandbox,
                 coingecko_ids=coingecko_ids,
+                credentials=credentials,
             )
 
         count = f"{len(valid_trades)} trade{'' if len(valid_trades) == 1 else 's'}"
@@ -547,6 +618,7 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                 trades=valid_trades,
                 use_sandbox=use_sandbox,
                 coingecko_ids=coingecko_ids,
+                credentials=credentials,
             )
         elif user_input == 'r':
             logger.info("[*] Re-fetching live balances...")
@@ -582,8 +654,10 @@ def execute_trades(
         use_sandbox = validated_config.use_sandbox
         trades = validated_config.trades
         coingecko_ids = validated_config.coingecko_ids
+        # Checked again, because a script can create the config itself.
+        credentials = _parse_credentials(validated_config.credentials)
     elif config_file is not None:
-        use_sandbox, trades, coingecko_ids = parse_strategy_file(config_file)
+        use_sandbox, trades, coingecko_ids, credentials = parse_strategy_file(config_file)
     else:
         raise ValueError("Either config_file or validated_config must be provided.")
 
@@ -595,7 +669,7 @@ def execute_trades(
     logger.info("")
     # Created before the first order, so that an unexpected error cannot stop a half-finished run.
     for trade in trades:
-        _ = get_exchange(cast(str, trade['exchange']), use_sandbox, exchanges)
+        _ = get_exchange(cast(str, trade['exchange']), use_sandbox, exchanges, credentials)
     _prefetch_coingecko(trades, coingecko_ids)
 
     for i, trade in enumerate(trades):
@@ -606,7 +680,7 @@ def execute_trades(
         side = cast(str, trade['side'])
         order_type = cast(str, trade['type'])
 
-        exchange = get_exchange(exchange_id, use_sandbox, exchanges)
+        exchange = get_exchange(exchange_id, use_sandbox, exchanges, credentials)
         if not exchange:
             continue
 

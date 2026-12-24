@@ -46,7 +46,7 @@ A local `strategies/` folder and `.env` are private and ignored by Git.
 | Command-line option | `cli.main` |
 | Environment setting | `config.py`, with `get_env_int` for whole numbers |
 | Built-in coin | `COINGECKO_IDS` in `config.py` |
-| Field under `config` | `parse_strategy_file`, and `ValidatedConfig` if execution needs it |
+| Field under `config` | `_CONFIG_FIELDS` and `parse_strategy_file`, and `ValidatedConfig` if execution needs it |
 | Check of a trade | `check_trade` in `core/validation.py`, which runs before both the funding check and execution |
 | Check that needs the exchange client | Both trade loops in `core/execution.py` |
 | Price instruction | `calculate_dynamic_price` |
@@ -63,6 +63,7 @@ A local `strategies/` folder and `.env` are private and ignored by Git.
 | `test_main.py` | `cli.py`: file selection, entry point, exit codes |
 | `test_config.py`, `test_config_ttl.py` | Built-in IDs, `.env` discovery, cache lifetimes |
 | `test_coingecko_ids.py` | Custom CoinGecko IDs in strategies |
+| `test_credentials.py` | API keys chosen in the strategy file |
 | `test_exchange_setup.py` | Credentials, sandbox mode, client cache |
 | `test_execution.py` | Parsing, CoinGecko requests, funding check, Coinbase balances, execution |
 | `test_order_safety.py` | Unclear replies, order check replies, the post-only retry, market order sizes, invalid values |

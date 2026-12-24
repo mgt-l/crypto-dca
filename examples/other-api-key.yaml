@@ -1,0 +1,14 @@
+# Uses other API keys than the default ones, for example for a sub-account.
+# Reads BINANCE_DCA_TESTNET_API_KEY and BINANCE_DCA_TESTNET_SECRET.
+config:
+  use_sandbox: true
+  credentials:
+    binance: binance_dca    # a name, never the key itself
+
+trades:
+  - exchange: binance
+    symbol: BTC/USDC
+    type: limit
+    side: buy
+    amount: "100 USDC"
+    price: mid_price

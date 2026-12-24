@@ -155,7 +155,7 @@ def test_fees_are_not_requested_again_after_a_network_error(
     with (
         patch(
             "crypto_dca.core.execution.initialize_exchange",
-            side_effect=lambda name, *_: ({"binance": mock_exchange, "kraken": kraken}[name], []),
+            side_effect=lambda name, *_, **__: ({"binance": mock_exchange, "kraken": kraken}[name], []),
         ),
         patch("builtins.input", side_effect=["r", "y"]),
         caplog.at_level("INFO"),

@@ -81,7 +81,7 @@ BINANCE_API_KEY=your_key
 BINANCE_SECRET=your_secret
 ```
 
-Variable names start with the exchange ID, for example `KRAKEN_API_KEY` for Kraken. Names with `_TESTNET` are used when `use_sandbox` is `true`, except for [Kraken](#kraken-in-sandbox-mode).
+Variable names start with the exchange ID, for example `KRAKEN_API_KEY` for Kraken. Names with `_TESTNET` are used when `use_sandbox` is `true`, except for [Kraken](#kraken-in-sandbox-mode). A strategy file can also use other keys, for example for a sub-account: see [Several API keys](#several-api-keys).
 
 Create API keys with permission to read balances and to trade. Never enable withdrawals.
 
@@ -120,7 +120,10 @@ trades:
 | Field | Description |
 | --- | --- |
 | `use_sandbox` | `true` (default) uses testnet credentials and the exchange's sandbox. `false` places real orders. Any other value, including a blank one, is rejected. |
+| `credentials` | Other API keys for an exchange. See [Several API keys](#several-api-keys). |
 | `coingecko_ids` | CoinGecko IDs for coins that are not built in. See [CoinGecko IDs](#coingecko-ids). |
+
+A file with any other field under `config` is rejected.
 
 With `use_sandbox: true`, the trades of an exchange without testnet credentials or a testnet are skipped, and the reason is shown. Kraken is the only exception: see [Kraken in sandbox mode](#kraken-in-sandbox-mode).
 
@@ -153,6 +156,30 @@ Before asking for confirmation, the tool compares your free balances with what t
 - **0.2% for price changes**, unless `price` is a fixed number.
 
 If the exchange does not report a usable fee, 1% is added instead of both. After a network error, the exchange is not asked for further fees in the same check. The check never changes the size of an order.
+
+### Several API keys
+
+By default, all strategy files use the same keys for an exchange. To use others, for example for a sub-account, choose a name and add its keys to `.env`:
+
+```text
+BINANCE_DCA_API_KEY=your_other_key
+BINANCE_DCA_SECRET=your_other_secret
+```
+
+Then enter the name in the strategy file, never the key itself:
+
+```yaml
+config:
+  use_sandbox: false
+  credentials:
+    binance: binance_dca        # reads BINANCE_DCA_API_KEY and BINANCE_DCA_SECRET
+```
+
+The name applies to all trades of that exchange in the file. Other exchanges keep their default keys. Names may contain letters, digits and underscores, and are read in upper case.
+
+- **Missing keys:** the trades of that exchange are skipped. The default keys are never used instead.
+- **Sandbox:** with `use_sandbox: true`, the variables are `BINANCE_DCA_TESTNET_API_KEY` and `BINANCE_DCA_TESTNET_SECRET`. The name in the strategy file stays `binance_dca`. Kraken checks use the variables without `_TESTNET`.
+- **Mistakes:** the whole file is rejected if a setting is invalid, or if it names an exchange that no trade uses.
 
 ### Kraken in sandbox mode
 
