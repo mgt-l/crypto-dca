@@ -4,7 +4,7 @@ import yaml
 import importlib
 from concurrent.futures import ThreadPoolExecutor, as_completed, Future
 from collections.abc import Mapping
-from typing import NamedTuple, cast
+from typing import NamedTuple, cast, override
 from crypto_dca.config import COINGECKO_IDS
 from crypto_dca.core.balances import fetch_free_balances
 from crypto_dca.core.errors import error_text
@@ -18,13 +18,13 @@ from crypto_dca.core.fees import estimate_buy_buffer
 from crypto_dca.core.pricing_engine import (
     calculate_dynamic_amount,
     calculate_dynamic_price,
-    fetch_ticker_cached,
+    fetch_last_price,
     prefetch_coingecko_prices,
     prefetch_tickers,
     is_valid_symbol
 )
 from crypto_dca.core.types import CCXTModule, Exchange, Number, Trades
-from crypto_dca.core.validation import check_trade_values
+from crypto_dca.core.validation import MARKET_BUY_PRICE_SETTING, check_trade_values
 
 
 ccxt: CCXTModule = cast(
@@ -88,12 +88,32 @@ def _yaml_error_text(error: yaml.YAMLError, text: str) -> str:
     return message
 
 
+class _StrategyLoader(yaml.SafeLoader):
+    """Refuse duplicate keys, of which PyYAML would silently use the last one."""
+
+    @override
+    def compose_mapping_node(self, anchor: object) -> yaml.MappingNode:
+        # Checked here, because a merge key (<<) is resolved later and may repeat a key.
+        node = super().compose_mapping_node(cast(dict[object, yaml.Node], anchor))
+        seen: set[str] = set()
+        for key, _ in cast(list[tuple[yaml.Node, yaml.Node]], node.value):
+            if not isinstance(key, yaml.ScalarNode):
+                continue
+            name = cast(str, key.value)
+            if name in seen:
+                raise yaml.MarkedYAMLError(
+                    problem=f"the key {name!r} appears more than once", problem_mark=key.start_mark
+                )
+            seen.add(name)
+        return node
+
+
 def parse_strategy_file(config_file: str) -> tuple[bool, Trades, dict[str, str]]:
     """Return the sandbox flag, trades, and CoinGecko mapping."""
     with open(config_file, 'r') as file:
         text = file.read()
     try:
-        data: object = cast(object, yaml.safe_load(text))
+        data: object = cast(object, yaml.load(text, Loader=_StrategyLoader))
     except yaml.YAMLError as e:
         # The original error quotes the file, which a traceback would show.
         raise ValueError(
@@ -571,9 +591,7 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                     estimated_price = price_config
                 else:
                     try:
-                        estimated_price = fetch_ticker_cached(exchange, symbol).get('last')
-                        if not isinstance(estimated_price, (int, float)) or not estimated_price > 0:
-                            raise ValueError("the exchange returned no valid last price")
+                        estimated_price = fetch_last_price(exchange, symbol)
                     except Exception as e:
                         logger.warning(
                             f"[-] SKIPPED: Could not get the price of {symbol} on {exch_id.capitalize()}: {error_text(e)}"
@@ -687,6 +705,18 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
             continue
         else:
             return None
+
+def _uses_market_buy_price(exchange: Exchange) -> bool:
+    """Return whether CCXT can calculate what a market buy order spends from a price.
+
+    The value of the setting does not matter: Bybit declares False, but for its classic accounts
+    CCXT would send the coin amount as the amount to spend if it got no price.
+    """
+    nested = exchange.options.get("createOrder")
+    return MARKET_BUY_PRICE_SETTING in exchange.options or (
+        isinstance(nested, Mapping) and MARKET_BUY_PRICE_SETTING in nested
+    )
+
 
 def execute_trades(
     config_file: str | None = None,
@@ -805,7 +835,7 @@ def execute_trades(
             logger.info("="*45)
             continue
 
-        final_price = raw_price
+        final_price: Number | None = None
         if order_type == 'limit':
             try:
                 logger.info("")
@@ -815,12 +845,25 @@ def execute_trades(
                 logger.info("")
                 logger.info("="*45)
                 continue
+        elif side == 'buy' and _uses_market_buy_price(exchange):
+            try:
+                final_price = fetch_last_price(exchange, symbol)
+            except Exception as e:
+                logger.warning(
+                    f"[-] SKIPPED: Could not get the price of {symbol} on {exchange_id.capitalize()}: {error_text(e)}"
+                )
+                logger.info("")
+                logger.info("="*45)
+                continue
 
         logger.info("")
         logger.info(f"[*] Executing {side.upper()} {amount} {symbol} on {exchange_id.capitalize()}...")
-        if final_price:
+        if order_type == 'limit':
             logger.info("")
             logger.info(f"[*] Target Price: {final_price}")
+        elif final_price is not None:
+            logger.info("")
+            logger.info(f"[*] Spending about {amount * final_price:.8g} {symbol.split('/')[1]} at the last price of {final_price}")
 
         try:
             outcome = _create_order(

@@ -1,3 +1,4 @@
+import math
 import os
 import re
 import time
@@ -119,6 +120,14 @@ def fetch_ticker_cached(exchange: Exchange, symbol: str) -> Ticker:
     """
     # @cached(TICKER_CACHE) returns the stored value if present, skipping this body entirely
     return exchange.fetch_ticker(symbol)
+
+def fetch_last_price(exchange: Exchange, symbol: str) -> Number:
+    """Return the last price from the cached ticker, or raise an error if it is unusable."""
+    price = fetch_ticker_cached(exchange, symbol).get('last')
+    if isinstance(price, bool) or not isinstance(price, (int, float)) or not 0 < price < math.inf:
+        raise ValueError("the exchange returned no valid last price")
+    return price
+
 
 def prefetch_tickers(exchange: Exchange, symbols: list[str]) -> tuple[list[str], str | None]:
     """Pre-populates TICKER_CACHE with exchange ticker data ahead of trade execution.

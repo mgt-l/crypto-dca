@@ -91,6 +91,19 @@ class TestMain:
             ("trades:\n  - exchange: binance\n   symbol: x\n", ", in line 3"),
             # The parser only notices an unclosed quote at the end of the file.
             ("a: 1\nb: 'x\nc: 1\nd: 1\n", "(while scanning a quoted scalar that starts in line 2)"),
+            *(
+                (text, f"the key '{key}' appears more than once, in line {line}")
+                for text, key, line in [
+                    ("config:\n  use_sandbox: true\n  use_sandbox: false\ntrades: []\n", "use_sandbox", 3),
+                    ("config:\n  use_sandbox: true\n  'use_sandbox': false\ntrades: []\n", "use_sandbox", 3),
+                    ("trades:\n  - price: 1\n    amount: 1\n    price: 2\n", "price", 4),
+                    ("trades: []\ntrades: []\n", "trades", 2),
+                    ("config:\n  use_sandbox: true\n  !!value use_sandbox: false\ntrades: []\n", "use_sandbox", 3),
+                    # PyYAML would use only the last one.
+                    ("a: &a {b: 1}\nc: &c {d: 1}\ntrades:\n  - <<: *a\n    <<: *c\n", "<<", 5),
+                    ("trades:\n  - params: {validate: true, validate: false}\n", "validate", 2),
+                ]
+            ),
             ("a: 2026-13-01\n", "Invalid strategy file: a value could not be read: month must be"),
             ("trades: []\na: \x07\n", "character #x0007 is not allowed, in line 2"),
             *(

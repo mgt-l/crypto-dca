@@ -8,6 +8,21 @@ from crypto_dca.core.types import Number, Trade
 
 PRICE_INSTRUCTIONS = ("best_bid", "best_ask", "mid_price")
 
+# With this CCXT setting, a market buy spends amount times price.
+MARKET_BUY_PRICE_SETTING = "createMarketBuyOrderRequiresPrice"
+
+# These params would replace the size of a market order that 'amount' sets, or its currency.
+_MARKET_SIZE_PARAMS = (
+    "cost",
+    "funds",
+    "marketUnit",
+    "price",
+    "quoteOrderQty",
+    "tgtCcy",
+    MARKET_BUY_PRICE_SETTING,
+    "defaultCreateMarketBuyOrderRequiresPrice",
+)
+
 
 def _finite_number(value: object) -> float | None:
     """Return a number or numeric string as a finite float, or None if it is not one."""
@@ -78,8 +93,13 @@ def check_trade_values(trade: Trade) -> Trade:
     """
     _ = parse_amount(trade.get("amount"))
     price = trade.get("price")
-    # Only limit orders need a price.
-    if price is not None or trade.get("type") == "limit":
+    order_type = trade.get("type")
+    if order_type == "market" and price is not None:
+        raise ValueError(
+            "'price' is not allowed for market orders, because some exchanges would use it to "
+            + "calculate the order size. Remove it."
+        )
+    if price is not None or order_type == "limit":
         trade = {**trade, "price": parse_price(price)}
     # A blank value must not switch off the price protection.
     if "max_price_deviation" in trade:
@@ -87,4 +107,11 @@ def check_trade_values(trade: Trade) -> Trade:
     params = trade.get("params")
     if params is not None and not isinstance(params, Mapping):
         raise ValueError(f"'params' must be a mapping, got {reprlib.repr(params)}.")
+    if order_type == "market" and params is not None:
+        refused = [name for name in _MARKET_SIZE_PARAMS if name in params]
+        if refused:
+            raise ValueError(
+                f"'params' must not contain {', '.join(refused)} for market orders, because only "
+                + "'amount' sets the order size."
+            )
     return trade

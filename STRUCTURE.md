@@ -63,7 +63,7 @@ A local `strategies/` folder and `.env` are private and ignored by Git.
 | `test_coingecko_ids.py` | Custom CoinGecko IDs in strategies |
 | `test_exchange_setup.py` | Credentials, sandbox mode, client cache |
 | `test_execution.py` | Parsing, prefetching, funding check, Coinbase balances, execution |
-| `test_order_safety.py` | Unclear replies, order check replies, the post-only retry, invalid values |
+| `test_order_safety.py` | Unclear replies, order check replies, the post-only retry, market order sizes, invalid values |
 | `test_sandbox_mode.py` | Sandbox and live separation, Kraken order checks |
 | `test_pricing_engine.py`, `test_fees.py` | Prices, amounts, CoinGecko, fee buffer |
 | `test_output.py` | Credentials in output, low-funds warnings, CoinGecko key, proxy password |

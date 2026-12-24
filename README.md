@@ -133,11 +133,13 @@ With `use_sandbox: true`, the trades of an exchange without testnet credentials 
 | `type` | Order type. | `limit`, `market` |
 | `side` | Order side. | `buy`, `sell` |
 | `amount` | Coin amount, or an amount to spend in another currency. | `0.05`, `"0.05 BTC"`, `"100 EUR"` |
-| `price` | Limit price, required for limit orders. Not needed for market orders. | `50000`, `"50000"`, `best_bid`, `best_ask`, `mid_price` |
+| `price` | Limit price, required for limit orders. Not allowed for market orders. | `50000`, `"50000"`, `best_bid`, `best_ask`, `mid_price` |
 | `max_price_deviation` | Optional limit on how far the exchange price may be from the CoinGecko price, to your disadvantage. | `0.03` (3%) |
 | `params` | Optional CCXT order parameters. | `postOnly: true` |
 
-A trade with an invalid value is skipped with a warning, and the other trades continue. `amount` and a numeric `price` must be above zero, any other `price` must be one of the three words in the table, and `max_price_deviation` must be zero or more. If you do not want this limit, remove the field instead of leaving it blank.
+A trade with an invalid value is skipped with a warning, and the other trades continue. `amount` and a numeric `price` must be above zero, any other `price` must be one of the three words in the table, and `max_price_deviation` must be zero or more. If you do not want this limit, remove the field instead of leaving it blank. A file that uses the same key twice in one place, such as two `use_sandbox` lines, is rejected.
+
+For market orders, set the size with `amount`, for example `"100 USDC"` to spend that much. A market order is skipped if it has a `price`, or one of the params `cost`, `funds`, `marketUnit`, `price`, `quoteOrderQty`, `tgtCcy` and `createMarketBuyOrderRequiresPrice`, because they could change the size. Do not set the size through other exchange-specific params, because the tool cannot check them all. Some exchanges, such as Coinbase, take the amount to spend for a market buy instead of a coin amount. If CCXT lists its setting for this, the tool calculates it from the exchange's last price. A few exchanges, such as Hyperliquid, need a price or `cost` that the tool does not provide. Market orders fail there, so use limit orders.
 
 If an order fails and it is not certain that nothing was placed, the tool shows the error and warns that the order may or may not have been placed. Check the exchange before you run the strategy again. The tool resends an order only after the post-only rejection described at the top. It refuses the CCXT param `maxRetriesOnFailure`, which could place an order twice.
 
