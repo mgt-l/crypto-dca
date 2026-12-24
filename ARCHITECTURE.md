@@ -34,9 +34,9 @@ Imports point downward. Nothing in `core/` imports `cli.py`.
 1. `parse_strategy_file` reads the YAML and returns the sandbox flag, trades, CoinGecko mapping and credentials names.
 2. `_drop_unvalidated_trades` and `_drop_invalid_trades` remove unacceptable trades with a warning. The latter also turns a `price` in quotes into a number, and puts the exchange and side in lower case.
 3. `_prefetch_coingecko` requests all needed CoinGecko prices at once, because each request without an API key is followed by a pause. Exchange prices are fetched when a trade needs them, and cached.
-4. `check_balances_and_confirm` calculates each amount, adds up the needs per exchange and coin, and compares them with free balances. An unreadable balance drops all trades of that exchange. A low balance only warns.
-5. The user confirms, aborts or reloads. Reloading starts again at step 1. `interactive=False` skips the prompt.
-6. `execute_trades` repeats steps 2 and 3, recalculates amounts and limit prices, and sends the orders one at a time in file order through `_create_order`.
+4. `_calculate_requirements` calculates each amount and adds up the needs per exchange and coin. `_check_balances` compares them with free balances. If a balance is unreadable, all trades of that exchange are dropped. A low balance only warns.
+5. `check_balances_and_confirm`, which runs steps 1 to 5, shows the warnings. The user confirms, aborts or reloads. Reloading starts again at step 1. `interactive=False` skips the prompt.
+6. `execute_trades` repeats steps 2 and 3, recalculates amounts and limit prices, and sends the orders one at a time in file order. `_execute_trade` handles one trade and sends its order through `_create_order`.
 
 ## Strategy Validation
 
@@ -56,14 +56,14 @@ A YAML syntax error, a duplicate key or an invalid file structure, including a `
 
 - **One exit:** `_create_order` contains the only call to CCXT's `create_order`. It raises `_OrderRefused` before sending if the params enable CCXT's own retries, if a sandbox Kraken order lacks `validate: true`, or if an order check has params outside `_ORDER_CHECK_PARAMS`.
 - **Success:** an order needs an ID in the reply. Without one, `_create_order` raises `BadResponse`, and the outcome counts as unknown. Order checks return no ID and pass only if the reply contains Kraken's description of the order (`info.descr.order`). Otherwise the check is reported as not confirmed.
-- **One retry:** `execute_trades` resends only a `mid_price` order with `postOnly` that `_is_post_only_rejection` recognizes as refused. It uses `best_bid` for buys or `best_ask` for sells from a new order book, once, or skips the retry if that book is unavailable, and also goes through `_create_order`.
+- **One retry:** `_execute_trade` resends only a `mid_price` order with `postOnly` that `_is_post_only_rejection` recognizes as refused. It uses `best_bid` for buys or `best_ask` for sells from a new order book, once, or skips the retry if that book is unavailable, and also goes through `_create_order`.
 - **Unknown outcome:** `_report_order_error` says that nothing was placed only for local refusals, insufficient funds and failed order checks. Every other error warns that the order may have been placed, because CCXT error types do not reliably separate rejections from timeouts. Ctrl-C during an order shows the same warning and then stops the run.
 
 ## Pricing and Sizing
 
 `calculate_dynamic_amount` converts a spend amount with the pair's own ticker, then another pair on the same exchange, then CoinGecko. It also applies price protection: the ticker's bid/ask midpoint, or its last price, is compared with CoinGecko, and only a deviation against the user blocks the trade. The order's own limit price is not part of that comparison. `calculate_dynamic_price` reads `best_bid`, `best_ask` and `mid_price` from the order book. Amounts and order-book prices are rounded to the exchange's precision; the value of a fixed price is not changed.
 
-CCXT can turn the price of a market order into a different order size, so `execute_trades` passes none. The exception is a market buy on an exchange whose CCXT options contain `createMarketBuyOrderRequiresPrice`, such as Coinbase or Bybit. It gets the last price from the ticker, and CCXT sends amount times price as the amount to spend. A few exchanges list the setting but take the coin amount, such as OKX. There, CCXT ignores the price.
+CCXT can turn the price of a market order into a different order size, so `_order_price` returns none. The exception is a market buy on an exchange whose CCXT options contain `createMarketBuyOrderRequiresPrice`, such as Coinbase or Bybit. It gets the last price from the ticker, and CCXT sends amount times price as the amount to spend. A few exchanges list the setting but take the coin amount, such as OKX. There, CCXT ignores the price.
 
 ## Caches
 

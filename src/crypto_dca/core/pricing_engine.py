@@ -348,6 +348,8 @@ def calculate_dynamic_price(
     
     bids = cast(list[list[Number]], order_book['bids'])
     asks = cast(list[list[Number]], order_book['asks'])
+    if not bids or not asks:
+        raise ValueError(f"The order book of {symbol} has no {'asks' if bids else 'bids'}")
     best_bid = bids[0][0]
     best_ask = asks[0][0]
 

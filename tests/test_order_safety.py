@@ -584,7 +584,22 @@ def test_symbol_that_the_exchange_does_not_have_is_skipped(
             assert len(sent) == 1
             assert "symbol=BTCUSDC" in sent[0]
 
-    assert "ETH/USDC: BadSymbol: binance does not have market symbol ETH/USDC" in caplog.text
+    reason = "BadSymbol: binance does not have market symbol ETH/USDC"
+    assert f"[-] SKIPPED: ETH/USDC on Binance. {reason}" in caplog.messages
+
+
+def test_limit_order_is_skipped_without_an_order_book(mock_exchange, caplog):
+    mock_exchange.fetch_order_book.side_effect = ccxt.RequestTimeout("order book")
+    trade = {
+        "exchange": "binance", "symbol": "BTC/USDC", "type": "limit", "side": "buy",
+        "amount": 0.01, "price": "best_bid",
+    }
+    with patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])):
+        execute_trades(validated_config=ValidatedConfig(trades=[trade], use_sandbox=False))
+
+    mock_exchange.create_order.assert_not_called()
+    assert "[-] SKIPPED: BTC/USDC on Binance. RequestTimeout: order book" in caplog.messages
+    assert UNCERTAIN not in caplog.text
 
 
 @pytest.mark.parametrize("last", [None, 0, float("nan"), float("inf"), True])

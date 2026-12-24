@@ -24,7 +24,7 @@ from crypto_dca.core.pricing_engine import (
     fetch_last_price,
     prefetch_coingecko_prices,
 )
-from crypto_dca.core.types import CCXTModule, Exchange, Number, Trades
+from crypto_dca.core.types import CCXTModule, Exchange, Number, Trade, Trades
 from crypto_dca.core.validation import MARKET_BUY_PRICE_SETTING, check_trade, parse_amount
 
 
@@ -316,7 +316,7 @@ def _drop_unvalidated_trades(trades: Trades, use_sandbox: bool) -> Trades:
 def _drop_invalid_trades(trades: Trades, coingecko_ids: Mapping[str, str]) -> Trades:
     """Return the trades without those that have a problem, such as a negative amount.
 
-    The loops in the funding check and the execution rely on the values that check_trade returns.
+    `_funding_need` and `_execute_trade` rely on the values that check_trade returns.
     """
     accepted: Trades = []
     for trade in trades:
@@ -396,6 +396,7 @@ def _create_order(
     except KeyboardInterrupt as error:
         # The callers handle only exceptions after which the run can continue.
         _report_order_error(error, exchange_id, side, symbol, params)
+        _log_separator()
         raise
     if is_order_check:
         if not _is_check_confirmed(order):
@@ -438,193 +439,223 @@ def _report_order_error(
             )
         details = _short_error_text(error) if isinstance(error, Exception) else "interrupted"
         logger.warning(f"    Details: {details}")
+
+
+def _log_separator() -> None:
     logger.info("")
     logger.info("="*45)
 
 
+# Exchange ID -> coin -> amount needed.
+_Requirements = dict[str, dict[str, Number]]
+
+
+def _warn_skipped(trade: Trade, error: Exception) -> None:
+    name = cast(str, trade['exchange']).capitalize()
+    logger.warning(f"[-] SKIPPED: {trade['symbol']} on {name}. {error_text(error)}")
+
+
+def _calculate_amount(
+    exchange: Exchange, trade: Trade, coingecko_ids: Mapping[str, str]
+) -> Number | None:
+    """Apply the price protection and return the coin amount, or warn and return None."""
+    try:
+        return calculate_dynamic_amount(
+            exchange,
+            cast(str, trade['symbol']),
+            trade['amount'],
+            cast(str, trade['side']),
+            cast(Number | str | None, trade.get('max_price_deviation')),
+            coingecko_ids,
+        )
+    except Exception as e:
+        _warn_skipped(trade, e)
+        return None
+
+
+def _last_price(exchange: Exchange, trade: Trade) -> Number | None:
+    """Return the last price of the pair, or warn and return None."""
+    symbol = cast(str, trade['symbol'])
+    try:
+        return fetch_last_price(exchange, symbol)
+    except Exception as e:
+        name = cast(str, trade['exchange']).capitalize()
+        logger.warning(
+            f"[-] SKIPPED: Could not get the price of {symbol} on {name}: {error_text(e)}"
+        )
+        return None
+
+
+def _funding_need(
+    exchange: Exchange, trade: Trade, coingecko_ids: Mapping[str, str], trading_fees: TradingFees
+) -> tuple[str, Number] | None:
+    """Return the coin and the amount of it that a trade needs, or warn and return None."""
+    symbol = cast(str, trade['symbol'])
+    side = cast(str, trade['side'])
+    base_coin, quote_coin = symbol.split('/')
+    amount = _calculate_amount(exchange, trade, coingecko_ids)
+    if amount is None:
+        return None
+    if side == 'sell':
+        return base_coin, amount
+
+    fixed_price = trade.get('price')
+    is_fixed_price = isinstance(fixed_price, (int, float))
+    price = fixed_price if is_fixed_price else _last_price(exchange, trade)
+    if price is None:
+        return None
+    buffer = estimate_buy_buffer(
+        trading_fees,
+        exchange,
+        symbol,
+        cast(str, trade['type']),
+        trade.get('params'),
+        is_fixed_price=is_fixed_price,
+    )
+    return quote_coin, amount * price * (1 + buffer)
+
+
+def _calculate_requirements(
+    trades: Trades,
+    use_sandbox: bool,
+    coingecko_ids: Mapping[str, str],
+    credentials: Mapping[str, str],
+    exchanges: dict[str, Exchange | None],
+) -> tuple[Trades, _Requirements]:
+    """Return the trades that can be executed, and the coins needed per exchange.
+
+    The clients are added to `exchanges`.
+    """
+    accepted: Trades = []
+    requirements: _Requirements = {}
+    trading_fees = TradingFees()
+    for i, trade in enumerate(trades):
+        if i > 0:
+            logger.info("")
+        exch_id = cast(str, trade['exchange'])
+        exchange = get_exchange(exch_id, use_sandbox, exchanges, credentials)
+        if not exchange:
+            continue
+        coins = requirements.setdefault(exch_id, {})
+        need = _funding_need(exchange, trade, coingecko_ids, trading_fees)
+        if need is None:
+            continue
+        coin, amount = need
+        coins[coin] = coins.get(coin, 0.0) + amount
+        accepted.append(trade)
+    return accepted, requirements
+
+
+def _compare_balance(exchange: Exchange, coins: Mapping[str, Number]) -> tuple[list[str], bool]:
+    """Return a line per coin, and whether the free balance is too low for one of them."""
+    free_balances = fetch_free_balances(exchange)
+    lines: list[str] = []
+    is_low = False
+    for coin, needed in coins.items():
+        available = cast(Number, free_balances.get(coin, 0.0))
+        status = "✅  OK" if available >= needed else "❌ INSUFFICIENT"
+        is_low = is_low or available < needed
+        lines.append(f"  {coin}: Needed ~{needed:.4f} | Available: {available:.4f} | {status}")
+    return lines, is_low
+
+
+def _check_balances(
+    requirements: _Requirements, exchanges: Mapping[str, Exchange | None]
+) -> tuple[set[str], bool]:
+    """Return the exchanges with an unreadable balance, and whether another balance is too low."""
+    unreadable: set[str] = set()
+    is_any_low = False
+    with ThreadPoolExecutor() as executor:
+        futures = {
+            executor.submit(_compare_balance, cast(Exchange, exchanges[exch_id]), coins): exch_id
+            for exch_id, coins in requirements.items()
+        }
+        for future in as_completed(futures):
+            exch_id = futures[future]
+            name = exch_id.capitalize()
+            logger.info("")
+            logger.info(f"[{name}]")
+            try:
+                lines, is_low = future.result()
+            except Exception as e:
+                unreadable.add(exch_id)
+                logger.warning(
+                    f"  [-] SKIPPED: All trades on {name}. Failed to fetch balance for {name}: {error_text(e)}"
+                )
+                continue
+            is_any_low = is_any_low or is_low
+            for line in lines:
+                logger.info(line)
+    return unreadable, is_any_low
+
+
+def _warn_about_issues(*, is_balance_low: bool, has_skipped_trades: bool) -> None:
+    if is_balance_low or has_skipped_trades:
+        logger.warning("⚠️  WARNING: Pre-trade checks found issues:")
+    if is_balance_low:
+        logger.warning("   - Insufficient funds detected for one or more trades.")
+        logger.warning(
+            "     If you proceed, their orders will still be sent. The exchange may reject some or all of them."
+        )
+    if has_skipped_trades:
+        logger.warning("   - Configuration or API errors detected (e.g., missing CoinGecko IDs).")
+        logger.warning("     If you proceed, the affected trades will be skipped.")
+
+
+def _ask_to_proceed(trade_count: int, use_sandbox: bool) -> str:
+    """Return the user's choice: 'y', 'n' or 'r'."""
+    count = f"{trade_count} trade{'' if trade_count == 1 else 's'}"
+    mode = "sandbox" if use_sandbox else "REAL ORDERS"
+    answer = input(
+        f"\nProceed with {count} ({mode})? (Press Enter or 'y' to continue, "
+        + "'n' to abort, 'r' to reload yaml file and re-check): "
+    ).strip().lower()
+    if answer in ('', 'y', 'yes'):
+        return 'y'
+    return 'r' if answer == 'r' else 'n'
+
+
 def check_balances_and_confirm(config_file: str, *, interactive: bool = True) -> ValidatedConfig | None:
     """Calculates required funds for all trades and compares against actual balances."""
-    
     while True:
         # Reload on each iteration to support 'r' (re-check) without restarting
-        use_sandbox, trades, coingecko_ids, credentials = parse_strategy_file(config_file)
-
-        valid_trades: Trades = []
+        use_sandbox, file_trades, coingecko_ids, credentials = parse_strategy_file(config_file)
         logger.info("="*45)
         logger.info("📊 PRE-TRADE FUNDING CHECK")
         logger.info("="*45)
 
-        requirements: dict[str, dict[str, Number]] = {}
-        # Request-scope cache; shares global TTLCache via initialize_exchange()
+        # Clients for this check; initialize_exchange() also reuses them between checks.
         exchanges: dict[str, Exchange | None] = {}
-        trading_fees = TradingFees()
-
-        insufficient_funds = False
-        accepted_trades = _drop_invalid_trades(
-            _drop_unvalidated_trades(trades, use_sandbox), coingecko_ids
+        trades = _drop_invalid_trades(
+            _drop_unvalidated_trades(file_trades, use_sandbox), coingecko_ids
         )
-        config_errors = len(accepted_trades) < len(trades)
-        trades = accepted_trades
-        balance_error_exchanges: set[str] = set()
-
         _prefetch_coingecko(trades, coingecko_ids)
+        trades, requirements = _calculate_requirements(
+            trades, use_sandbox, coingecko_ids, credentials, exchanges
+        )
+        if file_trades:
+            _log_separator()
 
-        for i, trade in enumerate(trades):
-            if i > 0:
-                logger.info("")
-            exch_id = cast(str, trade['exchange'])
-            symbol = cast(str, trade['symbol'])
-            side = cast(str, trade['side'])
-            order_type = cast(str, trade['type'])
-            base_coin, quote_coin = symbol.split('/')
+        unreadable, is_balance_low = _check_balances(requirements, exchanges)
+        # Never execute a trade whose balance could not be read, even if the user confirms.
+        trades = [trade for trade in trades if trade['exchange'] not in unreadable]
+        _log_separator()
+        _warn_about_issues(
+            is_balance_low=is_balance_low, has_skipped_trades=len(trades) < len(file_trades)
+        )
 
-            exchange = get_exchange(exch_id, use_sandbox, exchanges, credentials)
-            if not exchange:
-                config_errors = True
-                continue
-
-            if exch_id not in requirements:
-                requirements[exch_id] = {}
-
-            max_deviation = cast(Number | str | None, trade.get('max_price_deviation'))
-            
-            # Calculate trade amount (includes deviation sanity check)
-            try:
-                amount = calculate_dynamic_amount(exchange, symbol, trade['amount'], side, max_deviation, coingecko_ids)
-            except Exception as e:
-                logger.error(f"[-] Error calculating dynamic amount for {symbol}: {error_text(e)}")
-                config_errors = True
-                continue
-
-            if side == 'sell':
-                # Sell orders require the base coin
-                requirements[exch_id][base_coin] = requirements[exch_id].get(base_coin, 0.0) + amount
-                
-            elif side == 'buy':
-                # Buy orders require the quote coin
-                price_config = trade.get('price')
-                is_fixed_price = isinstance(price_config, (int, float))
-                if is_fixed_price:
-                    estimated_price = price_config
-                else:
-                    try:
-                        estimated_price = fetch_last_price(exchange, symbol)
-                    except Exception as e:
-                        logger.warning(
-                            f"[-] SKIPPED: Could not get the price of {symbol} on {exch_id.capitalize()}: {error_text(e)}"
-                        )
-                        config_errors = True
-                        continue
-
-                buffer = estimate_buy_buffer(
-                    trading_fees,
-                    exchange,
-                    symbol,
-                    order_type,
-                    trade.get('params'),
-                    is_fixed_price=is_fixed_price,
-                )
-                cost: Number = amount * estimated_price * (1 + buffer)
-                requirements[exch_id][quote_coin] = requirements[exch_id].get(quote_coin, 0.0) + cost
-
-            # Only trades that passed every check above are offered for execution
-            valid_trades.append(trade)
-
-        if requirements or config_errors:
-            logger.info("")
-            logger.info("="*45)
-
-        # 2. Compare Requirements vs. Actual Free Balances (Parallelized)
-        def fetch_and_check(
-            exch_id: str, reqs: dict[str, Number]
-        ) -> tuple[str, list[str], bool, bool]:
-            exch_errors = False
-            exch_insufficient = False
-            results: list[str] = []
-            try:
-                exchange = cast(Exchange, exchanges[exch_id])
-                free_balances = fetch_free_balances(exchange)
-                for coin, needed in reqs.items():
-                    available = cast(Number, free_balances.get(coin, 0.0))
-                    status = "✅  OK" if available >= needed else "❌ INSUFFICIENT"
-                    if available < needed: 
-                        exch_insufficient = True
-                    results.append(f"  {coin}: Needed ~{needed:.4f} | Available: {available:.4f} | {status}")
-            except Exception as e:
-                name = exch_id.capitalize()
-                results.append(
-                    f"  [-] SKIPPED: All trades on {name}. Failed to fetch balance for {name}: {error_text(e)}"
-                )
-                exch_errors = True
-            return exch_id, results, exch_insufficient, exch_errors
-
-        with ThreadPoolExecutor() as executor:
-            balance_futures = [executor.submit(fetch_and_check, eid, r) for eid, r in requirements.items()]
-            for future in as_completed(balance_futures):
-                eid, res_lines, e_insufficient, e_errors = future.result()
-                logger.info("")
-                logger.info(f"[{eid.capitalize()}]")
-                for line in res_lines:
-                    logger.log(logging.WARNING if e_errors else logging.INFO, line)
-                if e_errors:
-                    # These trades are skipped, so a low balance no longer matters.
-                    config_errors = True
-                    balance_error_exchanges.add(eid)
-                elif e_insufficient:
-                    insufficient_funds = True
-
-        if balance_error_exchanges:
-            # Never allow a trade through to execution when its balance page set
-            # could not be read completely, even if the user confirms the warning.
-            valid_trades = [
-                trade
-                for trade in valid_trades
-                if trade['exchange'] not in balance_error_exchanges
-            ]
-
-        logger.info("")
-        logger.info("="*45)
-
-        # 3. Final Warning and Prompt
-        if insufficient_funds or config_errors:
-            logger.warning("⚠️  WARNING: Pre-trade checks found issues:")
-            if insufficient_funds:
-                logger.warning("   - Insufficient funds detected for one or more trades.")
-                logger.warning(
-                    "     If you proceed, their orders will still be sent. The exchange may reject some or all of them."
-                )
-            if config_errors:
-                logger.warning("   - Configuration or API errors detected (e.g., missing CoinGecko IDs).")
-                logger.warning("     If you proceed, the affected trades will be skipped.")
-        
-        if not interactive:
+        choice = _ask_to_proceed(len(trades), use_sandbox) if interactive else 'y'
+        if choice == 'y':
             return ValidatedConfig(
-                trades=valid_trades,
+                trades=trades,
                 use_sandbox=use_sandbox,
                 coingecko_ids=coingecko_ids,
                 credentials=credentials,
             )
-
-        count = f"{len(valid_trades)} trade{'' if len(valid_trades) == 1 else 's'}"
-        mode = "sandbox" if use_sandbox else "REAL ORDERS"
-        user_input = input(
-            f"\nProceed with {count} ({mode})? (Press Enter or 'y' to continue, "
-            + "'n' to abort, 'r' to reload yaml file and re-check): "
-        ).strip().lower()
-        
-        if user_input in ['', 'y', 'yes']:
-            # Returns ValidatedConfig object containing trades and config flags
-            return ValidatedConfig(
-                trades=valid_trades,
-                use_sandbox=use_sandbox,
-                coingecko_ids=coingecko_ids,
-                credentials=credentials,
-            )
-        elif user_input == 'r':
-            logger.info("[*] Re-fetching live balances...")
-            continue
-        else:
+        if choice == 'n':
             return None
+        logger.info("[*] Re-fetching live balances...")
+
 
 def _uses_market_buy_price(exchange: Exchange) -> bool:
     """Return whether CCXT can calculate what a market buy order spends from a price.
@@ -636,6 +667,98 @@ def _uses_market_buy_price(exchange: Exchange) -> bool:
     return MARKET_BUY_PRICE_SETTING in exchange.options or (
         isinstance(nested, Mapping) and MARKET_BUY_PRICE_SETTING in nested
     )
+
+
+def _order_price(exchange: Exchange, trade: Trade) -> tuple[bool, Number | None]:
+    """Return whether the price could be determined, and the price to send, if any."""
+    if trade['type'] == 'limit':
+        symbol = cast(str, trade['symbol'])
+        try:
+            logger.info("")
+            return True, calculate_dynamic_price(exchange, symbol, trade.get('price'))
+        except Exception as e:
+            _warn_skipped(trade, e)
+            return False, None
+    if trade['side'] == 'buy' and _uses_market_buy_price(exchange):
+        price = _last_price(exchange, trade)
+        return price is not None, price
+    return True, None
+
+
+def _execute_trade(
+    exchange: Exchange, trade: Trade, use_sandbox: bool, coingecko_ids: Mapping[str, str]
+) -> None:
+    """Size, price and send the order of one trade, with one retry after a post-only rejection."""
+    exchange_id = cast(str, trade['exchange'])
+    symbol = cast(str, trade['symbol'])
+    side = cast(str, trade['side'])
+    order_type = cast(str, trade['type'])
+    params = cast(Mapping[str, object], trade.get('params') or {})
+    amount = _calculate_amount(exchange, trade, coingecko_ids)
+    if amount is None:
+        return
+
+    has_price, price = _order_price(exchange, trade)
+    if not has_price:
+        return
+
+    logger.info("")
+    logger.info(f"[*] Executing {side.upper()} {amount} {symbol} on {exchange_id.capitalize()}...")
+    if order_type == 'limit':
+        logger.info("")
+        logger.info(f"[*] Target Price: {price}")
+    elif price is not None:
+        logger.info("")
+        logger.info(f"[*] Spending about {amount * price:.8g} {symbol.split('/')[1]} at the last price of {price}")
+
+    def send(order_price: Number | None) -> str:
+        return _create_order(
+            exchange,
+            exchange_id,
+            use_sandbox,
+            symbol=symbol,
+            type=order_type,
+            side=side,
+            amount=amount,
+            price=order_price,
+            params=params,
+        )
+
+    try:
+        outcome = send(price)
+        logger.info(f"[+] Success! {outcome}")
+        return
+    except Exception as e:
+        can_retry = (
+            trade.get('price') == "mid_price"
+            and params.get('postOnly')
+            and _is_post_only_rejection(e)
+        )
+        if not can_retry:
+            _report_order_error(e, exchange_id, side, symbol, params)
+            return
+        logger.info("")
+        logger.warning("[-] Mid-price order rejected. Initiating fallback...")
+        logger.warning(f"    Details: {_short_error_text(e)}")
+
+    # The rejection suggests that the market has moved, so the price needs a new order book.
+    # best_bid/best_ask ensures the order sits on the book as a maker
+    instruction = "best_bid" if side == "buy" else "best_ask"
+    try:
+        logger.info("")
+        price = calculate_dynamic_price(exchange, symbol, instruction, refresh=True)
+    except Exception as e:
+        logger.warning(
+            f"[-] SKIPPED: Could not get the {instruction} price to retry {symbol}: {error_text(e)}"
+        )
+        return
+    try:
+        logger.info("")
+        logger.info(f"[*] Retrying {side.upper()} at {instruction} ({price})...")
+        outcome = send(price)
+        logger.info(f"[+] Success on fallback! {outcome}")
+    except Exception as e:
+        _report_order_error(e, exchange_id, side, symbol, params)
 
 
 def execute_trades(
@@ -675,123 +798,7 @@ def execute_trades(
     for i, trade in enumerate(trades):
         if i > 0:
             logger.info("")
-        exchange_id = cast(str, trade['exchange'])
-        symbol = cast(str, trade['symbol'])
-        side = cast(str, trade['side'])
-        order_type = cast(str, trade['type'])
-
-        exchange = get_exchange(exchange_id, use_sandbox, exchanges, credentials)
-        if not exchange:
-            continue
-
-        raw_price = trade.get('price')
-        raw_params = trade.get('params')
-        params = cast(
-            Mapping[str, object], {} if raw_params is None else raw_params
-        )
-
-        # Pull deviation setting from trades.yaml
-        max_deviation = cast(Number | str | None, trade.get('max_price_deviation'))
-
-        # Calculate trade amount (includes deviation sanity check)
-        try:
-            amount = calculate_dynamic_amount(exchange, symbol, trade['amount'], side, max_deviation, coingecko_ids)
-        except Exception as e:
-            logger.error(f"[-] Error calculating dynamic amount for {symbol}: {error_text(e)}")
-            logger.info("")
-            logger.info("="*45)
-            continue
-
-        final_price: Number | None = None
-        if order_type == 'limit':
-            try:
-                logger.info("")
-                final_price = calculate_dynamic_price(exchange, symbol, raw_price)
-            except Exception as e:
-                logger.error(f"[-] Error calculating dynamic price for {symbol}: {error_text(e)}")
-                logger.info("")
-                logger.info("="*45)
-                continue
-        elif side == 'buy' and _uses_market_buy_price(exchange):
-            try:
-                final_price = fetch_last_price(exchange, symbol)
-            except Exception as e:
-                logger.warning(
-                    f"[-] SKIPPED: Could not get the price of {symbol} on {exchange_id.capitalize()}: {error_text(e)}"
-                )
-                logger.info("")
-                logger.info("="*45)
-                continue
-
-        logger.info("")
-        logger.info(f"[*] Executing {side.upper()} {amount} {symbol} on {exchange_id.capitalize()}...")
-        if order_type == 'limit':
-            logger.info("")
-            logger.info(f"[*] Target Price: {final_price}")
-        elif final_price is not None:
-            logger.info("")
-            logger.info(f"[*] Spending about {amount * final_price:.8g} {symbol.split('/')[1]} at the last price of {final_price}")
-
-        try:
-            outcome = _create_order(
-                exchange,
-                exchange_id,
-                use_sandbox,
-                symbol=symbol,
-                type=order_type,
-                side=side,
-                amount=amount,
-                price=final_price,
-                params=params,
-            )
-            logger.info(f"[+] Success! {outcome}")
-            logger.info("")
-            logger.info("="*45)
-
-        except Exception as e:
-            can_retry = raw_price == "mid_price" and params.get('postOnly') and _is_post_only_rejection(e)
-            if not can_retry:
-                _report_order_error(e, exchange_id, side, symbol, params)
-                continue
-
-            # mid_price + postOnly rejection → fallback to maker-friendly price
-            logger.info("")
-            logger.warning("[-] Mid-price order rejected. Initiating fallback...")
-            logger.warning(f"    Details: {_short_error_text(e)}")
-
-            # The rejection suggests that the market has moved, so the price needs a new order book.
-            # best_bid/best_ask ensures the order sits on the book as a maker
-            fallback_instruction = "best_bid" if side == "buy" else "best_ask"
-            try:
-                logger.info("")
-                fallback_price = calculate_dynamic_price(
-                    exchange, symbol, fallback_instruction, refresh=True
-                )
-            except Exception as price_e:
-                logger.warning(
-                    f"[-] SKIPPED: Could not get the {fallback_instruction} price to retry {symbol}: "
-                    + error_text(price_e)
-                )
-                logger.info("")
-                logger.info("="*45)
-                continue
-
-            try:
-                logger.info("")
-                logger.info(f"[*] Retrying {side.upper()} at {fallback_instruction} ({fallback_price})...")
-                outcome = _create_order(
-                    exchange,
-                    exchange_id,
-                    use_sandbox,
-                    symbol=symbol,
-                    type=order_type,
-                    side=side,
-                    amount=amount,
-                    price=fallback_price,
-                    params=params,
-                )
-                logger.info(f"[+] Success on fallback! {outcome}")
-                logger.info("")
-                logger.info("="*45)
-            except Exception as retry_e:
-                _report_order_error(retry_e, exchange_id, side, symbol, params)
+        exchange = get_exchange(cast(str, trade['exchange']), use_sandbox, exchanges, credentials)
+        if exchange:
+            _execute_trade(exchange, trade, use_sandbox, coingecko_ids)
+            _log_separator()
