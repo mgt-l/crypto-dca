@@ -114,7 +114,7 @@ def test_verbose_names_the_reason_for_an_unknown_fee(mock_exchange, caplog):
         "the rate is too high to be a fraction",
         "the exchange returned no valid rate",
         "RequestTimeout",
-        "not requested after an earlier network error",
+        "not requested after an earlier error",
     ]
 
 
@@ -171,8 +171,9 @@ def test_fees_are_not_requested_again_after_a_network_error(
     assert "fee" not in caplog.text.lower()
 
 
-def test_fee_of_a_repeated_pair_is_requested_once(mock_exchange, tmp_path):
-    mock_exchange.fetch_trading_fee.return_value = FEES
+@pytest.mark.parametrize("reply", [FEES, ccxt.PermissionDenied("key may not read fees")])
+def test_fee_of_a_repeated_pair_is_requested_once(mock_exchange, tmp_path, reply):
+    mock_exchange.fetch_trading_fee.side_effect = [reply]
     trade = (
         "  - {exchange: binance, symbol: BTC/USDC, type: limit, side: buy, amount: 0.002, "
         "price: 50000}\n"

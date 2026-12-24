@@ -35,24 +35,25 @@ class TradingFees:
 
     def __init__(self) -> None:
         self._fees: dict[tuple[str, str], Mapping[str, object]] = {}
-        self._unavailable: set[str] = set()
+        # Pairs, or whole exchanges after a network error.
+        self._failed: set[tuple[str, str] | str] = set()
 
     def fetch(self, exchange: Exchange, symbol: str) -> Mapping[str, object]:
         """Return the fees of a pair, or raise an error if they are not available.
 
-        After a network error, the exchange is not asked again, because each request could
-        wait for the full timeout.
+        A failed request is not repeated. After a network error, the exchange is not asked for
+        other pairs either, because each request could wait for the full timeout.
         """
         key = (exchange.id, symbol)
         if key not in self._fees:
-            if exchange.id in self._unavailable:
-                raise _FeeUnknown("not requested after an earlier network error")
+            if key in self._failed or exchange.id in self._failed:
+                raise _FeeUnknown("not requested after an earlier error")
             try:
                 with log_request(exchange.id.capitalize(), f"fetch_trading_fee {symbol}"):
                     # CCXT uses fetchTradingFees here if there is no endpoint for a single pair.
                     self._fees[key] = exchange.fetch_trading_fee(symbol)
-            except ccxt.NetworkError:
-                self._unavailable.add(exchange.id)
+            except Exception as error:
+                self._failed.add(exchange.id if isinstance(error, ccxt.NetworkError) else key)
                 raise
         return self._fees[key]
 
