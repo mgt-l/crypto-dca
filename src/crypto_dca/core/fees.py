@@ -1,11 +1,19 @@
 """Trading fee estimates for DCA funding checks."""
 
+import importlib
+import logging
 import math
 from collections.abc import Mapping
 from typing import cast
 
-from crypto_dca.core.types import Exchange, Number
+from crypto_dca.core.debug import log_request
+from crypto_dca.core.types import CCXTModule, Exchange, Number
 
+ccxt: CCXTModule = cast(
+    CCXTModule, cast(object, importlib.import_module("ccxt"))
+)
+
+logger = logging.getLogger(__name__)
 
 # Added when the fee is unknown. Covers both the fee and price changes.
 FALLBACK_BUFFER = 0.01
@@ -18,7 +26,39 @@ PRICE_BUFFER = 0.002
 MAX_FEE_RATE = 0.02
 
 
+class _FeeUnknown(Exception):
+    """The fee is not usable. The message contains no reply from the exchange."""
+
+
+class TradingFees:
+    """The trading fees requested during one funding check."""
+
+    def __init__(self) -> None:
+        self._fees: dict[tuple[str, str], Mapping[str, object]] = {}
+        self._unavailable: set[str] = set()
+
+    def fetch(self, exchange: Exchange, symbol: str) -> Mapping[str, object]:
+        """Return the fees of a pair, or raise an error if they are not available.
+
+        After a network error, the exchange is not asked again, because each request could
+        wait for the full timeout.
+        """
+        key = (exchange.id, symbol)
+        if key not in self._fees:
+            if exchange.id in self._unavailable:
+                raise _FeeUnknown("not requested after an earlier network error")
+            try:
+                with log_request(exchange.id.capitalize(), f"fetch_trading_fee {symbol}"):
+                    # CCXT uses fetchTradingFees here if there is no endpoint for a single pair.
+                    self._fees[key] = exchange.fetch_trading_fee(symbol)
+            except ccxt.NetworkError:
+                self._unavailable.add(exchange.id)
+                raise
+        return self._fees[key]
+
+
 def estimate_buy_buffer(
+    fees: TradingFees,
     exchange: Exchange,
     symbol: str,
     order_type: str,
@@ -39,9 +79,13 @@ def estimate_buy_buffer(
     )
     role = "maker" if order_type == "limit" and is_post_only else "taker"
     try:
-        # CCXT uses fetchTradingFees here if the exchange has no endpoint for a single pair.
-        rate = _validated_rate(exchange.fetch_trading_fee(symbol).get(role))
-    except Exception:
+        rate = _validated_rate(fees.fetch(exchange, symbol).get(role))
+    except Exception as error:
+        reason = str(error) if isinstance(error, _FeeUnknown) else type(error).__name__
+        logger.debug(
+            f"[debug] {exchange.id.capitalize()} fee of {symbol} unknown ({reason}), "
+            + f"adding {FALLBACK_BUFFER:.0%} instead"
+        )
         return FALLBACK_BUFFER
 
     # A rebate is paid after the trade, so it does not lower the required balance.
@@ -58,7 +102,7 @@ def _is_fee_taken_from_bought_coin(exchange: Exchange, symbol: str) -> bool:
 
 def _validated_rate(value: object) -> Number:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise ValueError("the exchange returned no valid rate")
+        raise _FeeUnknown("the exchange returned no valid rate")
     if value > MAX_FEE_RATE:
-        raise ValueError("the rate is too high to be a fraction")
+        raise _FeeUnknown("the rate is too high to be a fraction")
     return value
