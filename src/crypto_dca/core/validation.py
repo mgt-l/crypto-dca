@@ -1,9 +1,10 @@
-"""Checks for the values of a trade, shared by the funding check and the execution."""
+"""Checks for a trade, shared by the funding check and the execution."""
 
 import math
 import reprlib
 from collections.abc import Mapping
 
+from crypto_dca.core.exchange_setup import is_supported_exchange
 from crypto_dca.core.types import Number, Trade
 
 PRICE_INSTRUCTIONS = ("best_bid", "best_ask", "mid_price")
@@ -22,6 +23,14 @@ _MARKET_SIZE_PARAMS = (
     MARKET_BUY_PRICE_SETTING,
     "defaultCreateMarketBuyOrderRequiresPrice",
 )
+
+
+def is_valid_symbol(symbol: object) -> bool:
+    """Validates that a symbol string follows the 'BASE/QUOTE' format."""
+    if not isinstance(symbol, str) or symbol.count("/") != 1:
+        return False
+    base, quote = symbol.split("/")
+    return bool(base.strip()) and bool(quote.strip())
 
 
 def _finite_number(value: object) -> float | None:
@@ -86,14 +95,33 @@ def parse_max_deviation(value: object) -> float:
     return number
 
 
-def check_trade_values(trade: Trade) -> Trade:
-    """Return the trade with a price in quotes as a number.
+def check_trade(trade: Trade, coingecko_ids: Mapping[str, str]) -> Trade:
+    """Return the trade with exchange and side in lower case, and a price in quotes as a number.
 
-    Raise a ValueError that names the first field with an invalid value.
+    Raise a ValueError that describes the first problem.
     """
+    exchange_id = trade.get("exchange")
+    if not isinstance(exchange_id, str) or not is_supported_exchange(exchange_id):
+        raise ValueError(f"Invalid or unsupported exchange ID '{exchange_id or ''}'.")
+    symbol = trade.get("symbol")
+    if not isinstance(symbol, str) or not is_valid_symbol(symbol):
+        raise ValueError(f"Invalid symbol format '{symbol}'. Expected 'BASE/QUOTE'.")
+    side = trade.get("side")
+    if not isinstance(side, str) or side.lower() not in ("buy", "sell"):
+        raise ValueError(f"Invalid or missing side '{side}'. Expected 'buy' or 'sell'.")
+    order_type = trade.get("type")
+    if order_type not in ("limit", "market"):
+        raise ValueError(f"Type must be 'limit' or 'market', got '{order_type}'.")
+    base_coin = symbol.split("/")[0]
+    if base_coin.upper() not in coingecko_ids:
+        raise ValueError(
+            f"'{base_coin}' not found in CoinGecko mapping. Add its CoinGecko ID under "
+            + "config.coingecko_ids in the strategy file."
+        )
+    trade = {**trade, "exchange": exchange_id.lower(), "side": side.lower()}
+
     _ = parse_amount(trade.get("amount"))
     price = trade.get("price")
-    order_type = trade.get("type")
     if order_type == "market" and price is not None:
         raise ValueError(
             "'price' is not allowed for market orders, because some exchanges would use it to "

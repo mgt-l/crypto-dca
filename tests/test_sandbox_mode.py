@@ -1,5 +1,6 @@
 """Tests that sandbox strategies never place an order on a live exchange."""
 
+import re
 from unittest.mock import MagicMock, patch
 
 import ccxt
@@ -14,7 +15,7 @@ from crypto_dca.core.execution import (
     check_balances_and_confirm,
     execute_trades,
 )
-from crypto_dca.core.pricing_engine import TICKER_CACHE
+from crypto_dca.core.pricing_engine import PRICE_CACHE, TICKER_CACHE
 
 
 KRAKEN_CHECKED = {"id": None, "info": {"descr": {"order": "buy 0.001 BTCUSDC @ limit 50000"}}}
@@ -39,7 +40,7 @@ def clients(monkeypatch):
     """
     made: dict[str, MagicMock] = {}
     for name in ("binance", "kraken", "bitstamp"):
-        client = MagicMock(id=name, has={}, markets={})
+        client = MagicMock(id=name, markets={})
         client.fetch_balance.return_value = {"free": {"USDC": 10000.0}}
         client.amount_to_precision.side_effect = lambda symbol, amount: str(amount)
         client.price_to_precision.side_effect = lambda symbol, price: str(price)
@@ -143,23 +144,69 @@ def test_unvalidated_kraken_trade_is_skipped(clients, run, caplog, params):
 @pytest.mark.parametrize(
     ("field", "value", "reason"),
     [
-        ("symbol", "BTC/USDC/X", "Invalid symbol format 'BTC/USDC/X' for Binance"),
-        ("symbol", "123", "Invalid symbol format '123' for Binance"),
-        ("symbol", "", "Invalid symbol format 'None' for Binance"),
+        ("symbol", "BTC/USDC/X", "Invalid symbol format 'BTC/USDC/X'"),
+        ("symbol", "123", "Invalid symbol format '123'"),
+        ("symbol", "", "Invalid symbol format 'None'"),
+        ("symbol", "FAKECOIN/USDC", "'FAKECOIN' not found in CoinGecko mapping"),
         ("exchange", "", "Invalid or unsupported exchange ID ''"),
         ("exchange", "123", "Invalid or unsupported exchange ID '123'"),
         ("exchange", "binanse", "Invalid or unsupported exchange ID 'binanse'"),
+        ("side", "", "Invalid or missing side 'None'"),
+        ("side", "hold", "Invalid or missing side 'hold'"),
+        ("type", "", "Type must be 'limit' or 'market', got 'None'"),
+        ("type", "stop", "Type must be 'limit' or 'market', got 'stop'"),
     ],
 )
 def test_malformed_trade_is_skipped_with_a_warning(clients, run, caplog, field, value, reason):
     """A typo in one trade does not stop the other trades in the file."""
-    default = {"symbol": "BTC/USDC", "exchange": "binance"}[field]
-    malformed = _trade("binance").replace(f"{field}: {default}", f"{field}: {value}")
+    malformed, count = re.subn(rf"\b{field}: [\w/]+", f"{field}: {value}", _trade("binance"))
+    assert count == 1
 
     run(malformed, _trade("binance"))
 
     clients["binance"].create_order.assert_called_once()
-    assert f"SKIPPED: {reason}" in caplog.text
+    warnings = [r.message for r in caplog.records if "SKIPPED" in r.message]
+    assert len(warnings) == 1
+    assert reason in warnings[0]
+
+
+def test_unexpected_setup_error_stops_the_run_before_the_first_order(clients, run):
+    """Otherwise it would be unclear which orders were sent."""
+    clients["ccxt"].kraken.side_effect = RuntimeError("setup failed")
+
+    with pytest.raises(RuntimeError, match="setup failed"):
+        run(_trade("binance"), _trade("kraken", "{validate: true}"))
+
+    clients["binance"].create_order.assert_not_called()
+
+
+def _in_other_case(trade: str) -> str:
+    return trade.replace("exchange: binance", "exchange: Binance").replace("side: buy", "side: BUY")
+
+
+def test_price_protection_ignores_the_case_of_the_side(clients, run, caplog):
+    """An unrecognized side would switch off the price protection."""
+    PRICE_CACHE["bitcoin_usd"] = 25000.0  # half of the price on the exchange
+
+    run(_in_other_case(_trade("binance")) + "    max_price_deviation: 0.03\n")
+
+    clients["binance"].create_order.assert_not_called()
+    assert "Price Protection Triggered!" in caplog.text
+
+
+def test_funding_check_ignores_the_case_of_exchange_and_side(clients, tmp_path, caplog):
+    """The needs of both trades are added up, so that a low balance is noticed."""
+    clients["binance"].fetch_balance.return_value = {"free": {"USDC": 75.0}}
+    strategy = tmp_path / "plan.yaml"
+    strategy.write_text("trades:\n" + _in_other_case(_trade("binance")) + _trade("binance"))
+
+    with caplog.at_level("INFO"):
+        validated = check_balances_and_confirm(str(strategy), interactive=False)
+
+    assert validated is not None and len(validated.trades) == 2
+    needs = [message for message in caplog.messages if "USDC: Needed" in message]
+    assert len(needs) == 1
+    assert "INSUFFICIENT" in needs[0]
 
 
 def test_fallback_retry_keeps_validate(clients, run):
@@ -384,7 +431,7 @@ def test_production_orders_use_no_testnet_prices(
     """A production order is sized and priced from the live market after a sandbox run."""
     live = clients["binance"]
     live.isSandboxModeEnabled = False
-    testnet = MagicMock(id="binance", has={}, markets={}, isSandboxModeEnabled=False)
+    testnet = MagicMock(id="binance", markets={}, isSandboxModeEnabled=False)
     if ccxt_sets_flag:
         testnet.set_sandbox_mode.side_effect = lambda enabled: setattr(
             testnet, "isSandboxModeEnabled", enabled
@@ -438,22 +485,15 @@ def test_production_orders_use_no_testnet_prices(
     assert live.create_order.call_args.kwargs["price"] == 50000.0
 
 
-@pytest.mark.parametrize("batched", [True, False])
-def test_execution_reuses_the_price_from_the_funding_check(clients, tmp_path, batched):
+def test_execution_reuses_the_price_from_the_funding_check(clients, tmp_path):
     """Orders are sized from the price that the user confirmed, without another request."""
     binance = clients["binance"]
-    if batched:
-        binance.has = {"fetchTickers": True}
-        fetch = binance.fetch_tickers
-        fetch.side_effect = [{"BTC/USDC": {"last": 50000.0}}, {"BTC/USDC": {"last": 10000.0}}]
-    else:
-        fetch = binance.fetch_ticker
-        fetch.side_effect = [{"last": 50000.0}, {"last": 10000.0}]
+    binance.fetch_ticker.side_effect = [{"last": 50000.0}, {"last": 10000.0}]
     strategy = tmp_path / "plan.yaml"
     strategy.write_text("trades:\n" + _trade("binance").replace("0.001", '"100 USDC"'))
 
     validated = check_balances_and_confirm(str(strategy), interactive=False)
     execute_trades(validated_config=validated)
 
-    fetch.assert_called_once()
+    binance.fetch_ticker.assert_called_once()
     assert binance.create_order.call_args.kwargs["amount"] == pytest.approx(0.002)

@@ -522,8 +522,8 @@ class TestPrefetchCoinGeckoPrices:
 class TestTickerCacheTTL:
     """Tests for TICKER_CACHE TTL expiration behavior."""
 
-    def test_prefetched_ticker_expires_after_ttl(self, monkeypatch):
-        """A ticker prefetched into TICKER_CACHE should expire after TTL and
+    def test_cached_ticker_expires_after_ttl(self, monkeypatch):
+        """A ticker in TICKER_CACHE should expire after TTL and
         trigger a fresh fetch_ticker call on subsequent access."""
         current_time = [0.0]
         ticker_cache = pricing_engine.TICKER_CACHE

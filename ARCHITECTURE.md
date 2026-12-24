@@ -11,7 +11,7 @@ cli.py                      prompts, logging setup, exit codes
     ├── pricing_engine.py   prices, amounts, price protection, price caches
     ├── balances.py         free balances for the funding check
     ├── fees.py             fee and price buffer for the funding check
-    └── validation.py       checks of trade values
+    └── validation.py       checks of single trades
 Shared: config.py (settings), core/errors.py (safe messages), core/types.py (types)
 ```
 
@@ -31,15 +31,15 @@ Imports point downward. Nothing in `core/` imports `cli.py`.
 ## Order Path
 
 1. `parse_strategy_file` reads the YAML and returns the sandbox flag, trades and CoinGecko mapping.
-2. `_drop_unvalidated_trades` and `_drop_invalid_trades` remove unacceptable trades with a warning. The latter also turns a `price` in quotes into a number.
-3. `collect_prefetch_requirements` lists the prices needed. A thread pool fetches them: one CoinGecko request, and a ticker batch per exchange.
+2. `_drop_unvalidated_trades` and `_drop_invalid_trades` remove unacceptable trades with a warning. The latter also turns a `price` in quotes into a number, and puts the exchange and side in lower case.
+3. `_prefetch_coingecko` requests all needed CoinGecko prices at once, because each request without an API key is followed by a pause. Exchange prices are fetched when a trade needs them, and cached.
 4. `check_balances_and_confirm` calculates each amount, adds up the needs per exchange and coin, and compares them with free balances. An unreadable balance drops all trades of that exchange. A low balance only warns.
 5. The user confirms, aborts or reloads. Reloading starts again at step 1. `interactive=False` skips the prompt.
 6. `execute_trades` repeats steps 2 and 3, recalculates amounts and limit prices, and sends the orders one at a time in file order through `_create_order`.
 
 ## Strategy Validation
 
-A YAML syntax error, a duplicate key or an invalid file structure, including a `use_sandbox` value that is not a boolean, raises `ValueError` and stops the whole file. A problem in one trade skips only that trade. `validation.check_trade_values` checks amount, price, deviation limit and params. A limit order needs a price, and a market order must have neither a price nor a param that changes its size (`_MARKET_SIZE_PARAMS`). The loops in `check_balances_and_confirm` and `execute_trades` each check exchange, symbol, side, type and CoinGecko mapping, because either function can be the entry point.
+A YAML syntax error, a duplicate key or an invalid file structure, including a `use_sandbox` value that is not a boolean, raises `ValueError` and stops the whole file. A problem in one trade skips only that trade. `validation.check_trade` checks exchange, symbol format, side, type, CoinGecko mapping, amount, price, deviation limit and params. It runs in both `check_balances_and_confirm` and `execute_trades`, because either function can be the entry point. CCXT decides whether the exchange has the symbol. A limit order needs a price, and a market order must have neither a price nor a param that changes its size (`_MARKET_SIZE_PARAMS`).
 
 ## Sandbox and Live Modes
 
