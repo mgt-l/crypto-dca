@@ -57,8 +57,8 @@ def initialize_exchange(
         use_sandbox: If True, read only testnet credentials, and return no exchange
             unless sandbox mode is enabled (except with validate_only)
         credentials: Optional env var prefix override. When provided,
-            reads {CREDENTIALS}_API_KEY instead of {EXCHANGE}_API_KEY.
-            Defaults to exchange_id if not specified.
+            reads {CREDENTIALS}_API_KEY instead of {EXCHANGE}_API_KEY, and never
+            falls back to it. Defaults to exchange_id if not specified.
         validate_only: Return a production client for a sandbox strategy. The caller
             must send every order with Kraken's validate flag.
     
@@ -77,7 +77,7 @@ def initialize_exchange(
             raise ValueError(f"validate_only is not supported for {exchange_name}.")
         use_sandbox = False
 
-    prefix = (credentials or exchange_name).upper()
+    prefix = (exchange_name if credentials is None else credentials).upper()
     env_prefix = f"{prefix}_TESTNET" if use_sandbox else prefix
     
     api_key = os.getenv(f"{env_prefix}_API_KEY")
@@ -85,7 +85,15 @@ def initialize_exchange(
 
     if not api_key or not secret:
         mode_name = "Testnet" if use_sandbox else "Production"
-        messages.append(f"[-] Error: Missing {mode_name} credentials for {exchange_name.capitalize()} in .env file. Skipping.")
+        reason = f"Missing {mode_name} credentials for {exchange_name.capitalize()} in .env file."
+        if credentials is not None:
+            # The name is not shown, because it could be a key that was entered by mistake.
+            variable = "<NAME>_TESTNET" if use_sandbox else "<NAME>"
+            reason += (
+                f" Set {variable}_API_KEY and {variable}_SECRET, where <NAME> is the name under "
+                + "'credentials' in upper case. Then restart crypto-dca."
+            )
+        messages.append(f"[-] Error: {reason} Skipping.")
         messages.append("")
         return None, messages
 

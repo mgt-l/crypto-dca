@@ -54,17 +54,17 @@ class TestParseStrategyFile:
 
     def test_new_format_extracts_sandbox_flag(self, sample_yaml_new_format):
         """Should extract use_sandbox=True from the new dict-based YAML."""
-        use_sandbox, trades, _ = parse_strategy_file(sample_yaml_new_format)
+        use_sandbox, trades, _, _ = parse_strategy_file(sample_yaml_new_format)
         assert use_sandbox is True
 
     def test_new_format_extracts_trades_list(self, sample_yaml_new_format):
         """Should extract the correct number of trades from new format YAML."""
-        use_sandbox, trades, _ = parse_strategy_file(sample_yaml_new_format)
+        use_sandbox, trades, _, _ = parse_strategy_file(sample_yaml_new_format)
         assert len(trades) == 2
 
     def test_new_format_trade_structure(self, sample_yaml_new_format):
         """Each trade should have the expected keys."""
-        _, trades, _ = parse_strategy_file(sample_yaml_new_format)
+        _, trades, _, _ = parse_strategy_file(sample_yaml_new_format)
         first_trade = trades[0]
         assert first_trade["exchange"] == "binance"
         assert first_trade["symbol"] == "BTC/USDC"
@@ -76,7 +76,7 @@ class TestParseStrategyFile:
         yaml_file = tmp_path / "default-sandbox.yaml"
         yaml_file.write_text("trades: []\n")
 
-        use_sandbox, trades, _ = parse_strategy_file(str(yaml_file))
+        use_sandbox, trades, _, _ = parse_strategy_file(str(yaml_file))
 
         assert use_sandbox is True
         assert trades == []
@@ -86,7 +86,7 @@ class TestParseStrategyFile:
         yaml_file = tmp_path / "production.yaml"
         yaml_file.write_text("config:\n  use_sandbox: false\ntrades: []\n")
 
-        use_sandbox, _, _ = parse_strategy_file(str(yaml_file))
+        use_sandbox, _, _, _ = parse_strategy_file(str(yaml_file))
 
         assert use_sandbox is False
 
@@ -142,7 +142,7 @@ trades:
 """
         )
 
-        _, trades, _ = parse_strategy_file(str(yaml_file))
+        _, trades, _, _ = parse_strategy_file(str(yaml_file))
         assert len(trades) == 2
 
         with (
@@ -486,7 +486,7 @@ trades:
         # Should not raise
         execute_trades(str(yaml_file))
 
-        mock_init_exchange.assert_called_once_with("binance", True)
+        mock_init_exchange.assert_called_once_with("binance", True, None, validate_only=False)
         mock_amount.assert_not_called()
         mock_price.assert_not_called()
 
@@ -541,7 +541,7 @@ trades:
 
         assert isinstance(result, ValidatedConfig)
         assert result.trades == []
-        mock_init.assert_called_once_with("binance", True)
+        mock_init.assert_called_once_with("binance", True, None, validate_only=False)
         mock_fetch_balances.assert_not_called()
         assert caplog.messages.count("exchange initialization failed") == 1
 
@@ -586,7 +586,7 @@ trades:
         with caplog.at_level("INFO"):
             execute_trades(validated_config=config)
 
-        mock_init.assert_called_once_with("binance", True)
+        mock_init.assert_called_once_with("binance", True, None, validate_only=False)
         assert caplog.messages.count("exchange initialization failed") == 1
 
     @patch("crypto_dca.core.execution.calculate_dynamic_price", return_value=1)
@@ -1012,7 +1012,7 @@ class TestCoinbaseBalanceReader:
     ):
         """check_balances_and_confirm() should NOT log an extra separator if no trades exist."""
         # Mock empty trades
-        mock_parse.return_value = (True, [], {})
+        mock_parse.return_value = (True, [], {}, {})
         
         with caplog.at_level("INFO"):
             with patch("builtins.input", return_value="n"):
@@ -1032,7 +1032,7 @@ class TestGetExchange:
     def test_returns_cached_exchange(self, mock_init):
         """Should return an already-initialized exchange from the cache."""
         exchanges = {"binance": MagicMock()}
-        result = get_exchange("binance", True, exchanges)
+        result = get_exchange("binance", True, exchanges, {})
         assert result is exchanges["binance"]
         mock_init.assert_not_called()
 
@@ -1042,10 +1042,10 @@ class TestGetExchange:
         mock_ex = MagicMock()
         mock_init.return_value = (mock_ex, [])
         exchanges = {}
-        result = get_exchange("kraken", False, exchanges)
+        result = get_exchange("kraken", False, exchanges, {})
         assert result is mock_ex
         assert exchanges["kraken"] is mock_ex
-        mock_init.assert_called_once_with("kraken", False)
+        mock_init.assert_called_once_with("kraken", False, None, validate_only=False)
 
 
 @pytest.mark.parametrize(
@@ -1102,7 +1102,7 @@ def test_merge_keys_and_repeated_keys_in_different_trades_are_accepted(tmp_path)
         + "  - {<<: *other, amount: 3}\n"
     )
 
-    _, trades, _ = parse_strategy_file(str(strategy))
+    _, trades, _, _ = parse_strategy_file(str(strategy))
 
     assert [trade["amount"] for trade in trades] == [1, 2, 3]
     assert {trade["symbol"] for trade in trades} == {"BTC/USDC"}
