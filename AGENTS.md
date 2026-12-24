@@ -30,6 +30,7 @@ python -m basedpyright
 - Test rejected input through the CLI or public functions, including the error message and exit code.
 - Warnings about skipped trades and uncertain orders must stay visible with `--quiet`.
 - Update `README.md` and `examples/` when strategy fields, options or defaults change.
+- When a change adds, moves or removes a source file, or changes documented behavior, update `STRUCTURE.md` or `ARCHITECTURE.md` in the same pull request.
 - Use plain, direct language in documentation, comments and messages.
 
 ## CCXT problems
