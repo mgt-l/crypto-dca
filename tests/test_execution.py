@@ -987,7 +987,7 @@ class TestCoinbaseBalanceReader:
         assert trade_found, f"The second trade check (ETH/USDC) should be logged. Messages: {messages}"
 
         # Find the next separator after the header
-        # The code prints a separator if requirements or config_errors exist
+        # The code prints a separator if the file has trades
         separator_idx = -1
         # Start looking after the header (index 3+)
         for i in range(3, len(messages)):

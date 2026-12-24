@@ -48,7 +48,7 @@ A local `strategies/` folder and `.env` are private and ignored by Git.
 | Built-in coin | `COINGECKO_IDS` in `config.py` |
 | Field under `config` | `_CONFIG_FIELDS` and `parse_strategy_file`, and `ValidatedConfig` if execution needs it |
 | Check of a trade | `check_trade` in `core/validation.py`, which runs before both the funding check and execution |
-| Check that needs the exchange client | Both trade loops in `core/execution.py` |
+| Check that needs the exchange client | `_funding_need` and `_execute_trade` in `core/execution.py` |
 | Price instruction | `calculate_dynamic_price` |
 | Amount conversion or price source | `calculate_dynamic_amount`, and `collect_coingecko_requests` if it needs CoinGecko |
 | Exchange-specific balance reading | `fetch_free_balances` in `core/balances.py` |

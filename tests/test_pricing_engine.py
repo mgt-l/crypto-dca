@@ -64,6 +64,13 @@ class TestCalculateDynamicPrice:
         with pytest.raises(ValueError, match="best_ask or mid_price, got 'worst_price'"):
             calculate_dynamic_price(mock_exchange, "BTC/USDC", "worst_price")
 
+    @pytest.mark.parametrize("empty_side", ["bids", "asks"])
+    def test_order_book_with_an_empty_side_raises(self, mock_exchange, empty_side):
+        book = {"bids": [[49990.0, 1.0]], "asks": [[50010.0, 1.0]]}
+        mock_exchange.fetch_order_book.return_value = {**book, empty_side: []}
+        with pytest.raises(ValueError, match=f"order book of BTC/USDC has no {empty_side}"):
+            calculate_dynamic_price(mock_exchange, "BTC/USDC", "mid_price")
+
     @pytest.mark.parametrize("price", [None, "", True, -1, 0, float("nan")])
     def test_invalid_fixed_price_raises(self, mock_exchange, price):
         """Direct callers get the same check as strategy files."""
