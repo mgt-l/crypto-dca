@@ -119,7 +119,6 @@ def send(monkeypatch):
         }
         with (
             patch("crypto_dca.core.execution.initialize_exchange", return_value=(client, [])),
-            patch("crypto_dca.core.execution.prefetch_tickers", return_value=([], None)),
         ):
             execute_trades(validated_config=ValidatedConfig(trades=[trade], use_sandbox=False))
         return orders
@@ -146,7 +145,6 @@ def market_client(monkeypatch):
 
         monkeypatch.setattr(client, "session", MagicMock(request=request))
         monkeypatch.setattr(client, "fetch_ticker", lambda _symbol: ticker)
-        client.has["fetchTickers"] = False
         return client, sent
 
     return _client
@@ -260,7 +258,7 @@ def test_ccxt_retries_are_refused(send, caplog, exchange_id, param):
 @pytest.mark.parametrize(
     ("path", "failing"),
     [
-        ("cli", "fetch_tickers"),  # execution alone does not log this error
+        ("cli", "fetch_ticker"),  # execution does not need the ticker for this trade
         *(
             (path, failing)
             for path in ("cli", "execute_trades")
@@ -277,7 +275,6 @@ def test_signed_urls_are_not_logged(
         mock_exchange.create_order.side_effect = [ccxt.InvalidOrder("post only"), error]
     else:
         getattr(mock_exchange, failing).side_effect = error
-    mock_exchange.has = {"fetchTickers": failing == "fetch_tickers"}
     (tmp_path / "plan.yaml").write_text(
         "trades:\n  - {exchange: binance, symbol: BTC/USDC, type: limit, side: buy, "
         + "amount: 0.01, price: mid_price, params: {postOnly: true}}\n"
@@ -320,7 +317,6 @@ def test_failed_retry_price_is_not_an_unknown_order(mock_exchange, caplog):
     }
     with (
         patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])),
-        patch("crypto_dca.core.execution.prefetch_tickers", return_value=([], None)),
         patch(
             "crypto_dca.core.execution.calculate_dynamic_price",
             side_effect=[50000.0, ccxt.RequestTimeout("order book")],
@@ -351,7 +347,6 @@ def test_retry_uses_a_new_order_book(mock_exchange, caplog, side, is_available):
     }
     with (
         patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])),
-        patch("crypto_dca.core.execution.prefetch_tickers", return_value=([], None)),
         caplog.at_level("WARNING"),
     ):
         execute_trades(validated_config=ValidatedConfig(trades=[trade], use_sandbox=False))
@@ -433,7 +428,6 @@ def test_invalid_value_skips_only_that_trade(
         "trades:\n" + entry({**valid, "symbol": "ETH/USDC", field: value}) + entry(valid)
     )
     monkeypatch.setattr("sys.argv", ["crypto-dca", "--quiet", "--strategies-dir", str(tmp_path)])
-    mock_exchange.has = {}
 
     with (
         patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])),
@@ -473,7 +467,6 @@ def test_market_order_with_a_price_is_skipped(
         "trades:\n" + trade % ("ETH/USDC", f", price: {price}") + trade % ("BTC/USDC", "")
     )
     monkeypatch.setattr("sys.argv", ["crypto-dca", "--quiet", "--strategies-dir", str(tmp_path)])
-    mock_exchange.has = {}
 
     with (
         patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])),
@@ -570,6 +563,30 @@ def test_params_cannot_change_the_size_of_a_market_order(
     assert f"'params' must not contain {name} for market orders" in caplog.text
 
 
+@pytest.mark.parametrize("path", ["funding_check", "execute_trades"])
+@pytest.mark.parametrize("amount", ["0.01", "100 USDC"])
+def test_symbol_that_the_exchange_does_not_have_is_skipped(
+    market_client, tmp_path, caplog, path, amount
+):
+    """CCXT decides which symbols exist."""
+    client, sent = market_client("binance", {"last": 0.1})
+    strategy = tmp_path / "plan.yaml"
+    trade = "  - {exchange: binance, symbol: %s, type: limit, side: buy, amount: %s, price: 1}\n"
+    strategy.write_text("trades:\n" + trade % ("ETH/USDC", amount) + trade % ("BTC/USDC", 1))
+    with patch("crypto_dca.core.execution.initialize_exchange", return_value=(client, [])):
+        if path == "funding_check":
+            client.fetch_balance = lambda: {"free": {}}
+            validated = check_balances_and_confirm(str(strategy), interactive=False)
+            assert validated is not None
+            assert [trade["symbol"] for trade in validated.trades] == ["BTC/USDC"]
+        else:
+            execute_trades(config_file=str(strategy))
+            assert len(sent) == 1
+            assert "symbol=BTCUSDC" in sent[0]
+
+    assert "ETH/USDC: BadSymbol: binance does not have market symbol ETH/USDC" in caplog.text
+
+
 @pytest.mark.parametrize("last", [None, 0, float("nan"), float("inf"), True])
 def test_market_buy_is_skipped_without_a_usable_price(market_client, caplog, last):
     client, sent = market_client("coinbase", {"last": last})
@@ -605,7 +622,6 @@ def test_quoted_price_is_a_fixed_price_and_market_orders_need_none(
         "trades:\n  - exchange: binance\n    symbol: BTC/USDC\n    side: buy\n"
         + f"    amount: 0.01\n    type: {order_type}\n{price_line}"
     )
-    mock_exchange.has = {}
     mock_exchange.markets = {"BTC/USDC": {"feeSide": "get"}}  # no fee is added
 
     with (

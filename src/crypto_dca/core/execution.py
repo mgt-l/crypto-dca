@@ -2,7 +2,7 @@ import logging
 import re
 import yaml
 import importlib
-from concurrent.futures import ThreadPoolExecutor, as_completed, Future
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections.abc import Mapping
 from typing import NamedTuple, cast, override
 from crypto_dca.config import COINGECKO_IDS
@@ -11,7 +11,6 @@ from crypto_dca.core.errors import error_text
 from crypto_dca.core.exchange_setup import (
     VALIDATE_ONLY_EXCHANGES,
     initialize_exchange,
-    is_supported_exchange,
     is_validate_only,
 )
 from crypto_dca.core.fees import estimate_buy_buffer
@@ -20,11 +19,9 @@ from crypto_dca.core.pricing_engine import (
     calculate_dynamic_price,
     fetch_last_price,
     prefetch_coingecko_prices,
-    prefetch_tickers,
-    is_valid_symbol
 )
 from crypto_dca.core.types import CCXTModule, Exchange, Number, Trades
-from crypto_dca.core.validation import MARKET_BUY_PRICE_SETTING, check_trade_values
+from crypto_dca.core.validation import MARKET_BUY_PRICE_SETTING, check_trade, parse_amount
 
 
 ccxt: CCXTModule = cast(
@@ -155,116 +152,47 @@ def parse_strategy_file(config_file: str) -> tuple[bool, Trades, dict[str, str]]
 
     return use_sandbox, trades, coingecko_ids
 
-def collect_prefetch_requirements(
-    trades: Trades,
-) -> tuple[list[tuple[str, str]], dict[str, set[str]]]:
-    """Scans a list of trades and collects both CoinGecko and Ticker requirements.
-    
-    This prediction allows us to batch network requests into single API calls per
-    provider/exchange, minimizing total latency.
+def collect_coingecko_requests(trades: Trades) -> list[tuple[str, str]]:
+    """Return the (coin, currency) prices that valid trades may need from CoinGecko.
 
-    Two scenarios trigger a CoinGecko lookup:
-      1. Sanity check (max_price_deviation is set) — needs (base_coin, quote_coin)
-      2. Dynamic amount in a non-base currency — needs (base_coin, target_currency)
-
-    Three scenarios trigger an Exchange Ticker prefetch:
-      1. Sanity check (max_price_deviation) - needs the execution pair ticker
-      2. Dynamic amount sizing (Level 1 or Level 2) - needs native or alt-native tickers
-      3. Pre-trade balance check (Buy orders) - needs tickers to estimate cost in quote currency
-    
-    :param trades: List of trade dicts from the YAML strategy file.
-    :returns: A tuple of (cg_requests, ticker_requests) where ticker_requests is
-              a dictionary mapping exchange IDs to sets of required symbols.
+    They are requested together, because each request without an API key is followed by a pause.
     """
-    cg_requests: set[tuple[str, str]] = set()
-    ticker_requests: dict[str, set[str]] = {}  # exchange_id -> set(symbols)
-
+    requests: set[tuple[str, str]] = set()
     for trade in trades:
-        # The funding check and execution warn about malformed trades and skip them.
-        symbol = trade.get('symbol')
-        raw_exch_id = trade.get('exchange')
-        if not isinstance(symbol, str) or not is_valid_symbol(symbol):
-            continue
-        if not isinstance(raw_exch_id, str) or not raw_exch_id:
-            continue
-        exch_id = raw_exch_id.lower()
-
-        raw_side = trade.get('side')
-        if not isinstance(raw_side, str) or raw_side.lower() not in ['buy', 'sell']:
-            continue
-        side = raw_side.lower()
-
-        if exch_id not in ticker_requests:
-            ticker_requests[exch_id] = set()
-
-        base_coin, quote_coin = symbol.split('/')
-        amount_config = trade.get('amount')
-
-        # Sanity check requires both CoinGecko global price and exchange ticker
+        base_coin, quote_coin = cast(str, trade['symbol']).split('/')
         if trade.get('max_price_deviation') is not None:
-            cg_requests.add((base_coin, quote_coin))
-            ticker_requests[exch_id].add(symbol)
+            requests.add((base_coin, quote_coin))
+        _, currency = parse_amount(trade['amount'])
+        # Used if the exchange has no pair with this currency.
+        if currency not in (None, base_coin, quote_coin):
+            requests.add((base_coin, currency))
+    return sorted(requests)
 
-        # Dynamic amount sizing — parse target currency to determine price source
-        if isinstance(amount_config, str):
-            try:
-                parts = amount_config.strip().split()
-                if len(parts) >= 2:
-                    target_currency = parts[1].upper()
-                    if target_currency == quote_coin:
-                        ticker_requests[exch_id].add(symbol)
-                    elif target_currency != base_coin:
-                        # Alternate pair or CoinGecko fallback needed
-                        ticker_requests[exch_id].add(f"{base_coin}/{target_currency}")
-                        cg_requests.add((base_coin, target_currency))
-            except (IndexError, ValueError):
-                pass
 
-        # Buy orders with dynamic prices need ticker for cost estimation
-        if side == 'buy' and not isinstance(trade.get('price'), (int, float)):
-             ticker_requests[exch_id].add(symbol)
-
-    return list(cg_requests), ticker_requests
+def _prefetch_coingecko(trades: Trades, coingecko_ids: Mapping[str, str]) -> None:
+    requests = collect_coingecko_requests(trades)
+    cached = prefetch_coingecko_prices(requests, coingecko_ids) if requests else []
+    if cached:
+        logger.info(f"[+] Successfully cached {len(cached)} CoinGecko price(s): {', '.join(cached)}.")
+        logger.info("")
 
 
 def get_exchange(
-    exch_id: str,
-    use_sandbox: bool,
-    exchanges: dict[str, Exchange | None],
-    exch_messages: dict[str, list[str]] | None,
+    exch_id: str, use_sandbox: bool, exchanges: dict[str, Exchange | None]
 ) -> Exchange | None:
-    """Return a cached exchange instance or initialize a new one.
-    
-    The `exch_id` string is passed to `initialize_exchange()` which uses
-    `exchange_id` as its parameter name. Both refer to the same exchange
-    identifier (e.g. "binance"). The local `exchanges` dict provides
-    request-scope caching, while `initialize_exchange()` maintains a
-    global TTLCache for cross-request reuse.
+    """Return the client from `exchanges`, or initialize it and log its setup messages once.
+
+    The messages are warnings if there is no client, because its trades will be skipped.
     """
     if exch_id not in exchanges:
         if is_validate_only(exch_id, use_sandbox):
-            result = cast(object, initialize_exchange(exch_id, use_sandbox, validate_only=True))
+            exchange, messages = initialize_exchange(exch_id, use_sandbox, validate_only=True)
         else:
-            result = cast(object, initialize_exchange(exch_id, use_sandbox))
-        if isinstance(result, tuple):
-            exchange, messages = cast(tuple[Exchange | None, list[str]], result)
-            exchanges[exch_id] = exchange
-            if exch_messages is not None and messages:
-                exch_messages[exch_id] = messages
-        else:
-            exchanges[exch_id] = cast(Exchange | None, result)
+            exchange, messages = initialize_exchange(exch_id, use_sandbox)
+        exchanges[exch_id] = exchange
+        for message in messages:
+            logger.log(logging.INFO if exchange else logging.WARNING, message)
     return exchanges[exch_id]
-
-
-def _log_exchange_messages(
-    exch_id: str,
-    exchanges: dict[str, Exchange | None],
-    exch_messages: dict[str, list[str]],
-) -> None:
-    """Log an exchange's setup messages once, as warnings if its trades will be skipped."""
-    level = logging.INFO if exchanges.get(exch_id) else logging.WARNING
-    for msg in exch_messages.pop(exch_id, []):
-        logger.log(level, msg)
 
 
 # CCXT gives most post-only rejections a general type, so the message must identify them.
@@ -314,15 +242,15 @@ def _drop_unvalidated_trades(trades: Trades, use_sandbox: bool) -> Trades:
     return accepted
 
 
-def _drop_invalid_trades(trades: Trades) -> Trades:
-    """Return the trades without those that have an invalid value, such as a negative amount.
+def _drop_invalid_trades(trades: Trades, coingecko_ids: Mapping[str, str]) -> Trades:
+    """Return the trades without those that have a problem, such as a negative amount.
 
-    A price in quotes is returned as a number.
+    The loops in the funding check and the execution rely on the values that check_trade returns.
     """
     accepted: Trades = []
     for trade in trades:
         try:
-            checked_trade = check_trade_values(trade)
+            checked_trade = check_trade(trade, coingecko_ids)
         except ValueError as e:
             logger.warning(
                 f"[-] SKIPPED: {trade.get('symbol')} on {str(trade.get('exchange')).capitalize()}. {e}"
@@ -452,128 +380,37 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
         exchanges: dict[str, Exchange | None] = {}
         
         insufficient_funds = False
-        accepted_trades = _drop_invalid_trades(_drop_unvalidated_trades(trades, use_sandbox))
+        accepted_trades = _drop_invalid_trades(
+            _drop_unvalidated_trades(trades, use_sandbox), coingecko_ids
+        )
         config_errors = len(accepted_trades) < len(trades)
         trades = accepted_trades
         balance_error_exchanges: set[str] = set()
 
-        # Batch all required price lookups before entering the trade loop
-        cg_requests, ticker_reqs_by_exch = collect_prefetch_requirements(trades)
-
-        # Parallelize CoinGecko and Ticker prefetching
-        with ThreadPoolExecutor() as executor:
-            futures_to_info: dict[Future[object], tuple[str, str | None]] = {}
-            if cg_requests:
-                f = cast(Future[object], executor.submit(prefetch_coingecko_prices, cg_requests, coingecko_ids))
-                futures_to_info[f] = ("cg", None)
-
-            exch_messages: dict[str, list[str]] = {}
-            for exch_id, symbols in ticker_reqs_by_exch.items():
-                exchange = get_exchange(exch_id, use_sandbox, exchanges, exch_messages)
-                if exchange:
-                    f = cast(Future[object], executor.submit(prefetch_tickers, exchange, list(symbols)))
-                    futures_to_info[f] = ("ticker", exch_id)
-                else:
-                    _log_exchange_messages(exch_id, exchanges, exch_messages)
-
-            results: dict[str, object] = {}
-            ticker_warnings: dict[str, str] = {}
-            for future in as_completed(futures_to_info):
-                type, exch_id = futures_to_info[future]
-                try:
-                    result = future.result()
-                except Exception as e:
-                    if type == "ticker" and exch_id:
-                        _log_exchange_messages(exch_id, exchanges, exch_messages)
-                    logger.warning(f"Prefetch task failed: {error_text(e)}")
-                    continue
-
-                if type == "ticker" and exch_id:
-                    _log_exchange_messages(exch_id, exchanges, exch_messages)
-
-                try:
-                    if result:
-                        if type == "cg":
-                            cg_result = cast(list[str], result)
-                            results["cg"] = cg_result
-                            logger.info(f"[+] Successfully cached {len(cg_result)} CoinGecko price(s): {', '.join(cg_result)}.")
-                            logger.info("")
-                        elif type == "ticker" and exch_id:
-                            symbols, warning = cast(tuple[list[str], str | None], result)
-                            results[exch_id] = symbols
-                            if warning:
-                                ticker_warnings[exch_id] = warning
-
-                            requested_count = len(ticker_reqs_by_exch[exch_id])
-                            logger.info(f"[*] Prefetching {requested_count} price(s) on {exch_id.capitalize()}...")
-                            if warning:
-                                logger.warning(f"[-] Ticker prefetch failed for {exch_id.capitalize()}: {warning}.")
-                            if symbols:
-                                pairs_str = ', '.join(symbols)
-                                logger.info(f"[+] Successfully cached {len(symbols)} price(s) on {exch_id.capitalize()}: {pairs_str}.")
-                                logger.info("")
-                except Exception as e:
-                    logger.warning(f"Prefetch task failed: {error_text(e)}")
+        _prefetch_coingecko(trades, coingecko_ids)
 
         for i, trade in enumerate(trades):
             if i > 0:
                 logger.info("")
-            # Reject unsupported or malformed exchange IDs
-            raw_exch_id = cast(str | None, trade.get('exchange'))
-            if not is_supported_exchange(raw_exch_id):
-                logger.warning(f"[-] SKIPPED: Invalid or unsupported exchange ID '{raw_exch_id or ''}'.")
-                config_errors = True
-                continue
+            exch_id = cast(str, trade['exchange'])
+            symbol = cast(str, trade['symbol'])
+            side = cast(str, trade['side'])
+            order_type = cast(str, trade['type'])
+            base_coin, quote_coin = symbol.split('/')
 
-            # Normalize to lowercase for consistent cache key matching
-            # with initialize_exchange() which expects the same format
-            exch_id = cast(str, raw_exch_id).lower()
-            exchange = get_exchange(exch_id, use_sandbox, exchanges, exch_messages)
-            _log_exchange_messages(exch_id, exchanges, exch_messages)
-            if not exchange: 
+            exchange = get_exchange(exch_id, use_sandbox, exchanges)
+            if not exchange:
                 config_errors = True
                 continue
 
             if exch_id not in requirements:
                 requirements[exch_id] = {}
 
-            symbol = trade.get('symbol')
-            if not is_valid_symbol(symbol):
-                logger.warning(f"[-] SKIPPED: Invalid symbol format '{symbol}' for {exch_id.capitalize()}. Expected 'BASE/QUOTE'.")
-                config_errors = True
-                continue
-
-            symbol = cast(str, symbol)
-            base_coin, quote_coin = symbol.split('/')
-
-            # Validate side to prevent crashes from missing/invalid config
-            raw_side = trade.get('side')
-            if not isinstance(raw_side, str) or raw_side.lower() not in ['buy', 'sell']:
-                logger.warning(f"[-] SKIPPED: Invalid or missing side '{raw_side}' for {symbol} on {exch_id.capitalize()}.")
-                config_errors = True
-                continue
-            side = raw_side.lower()
-
-            # Validate order type to prevent API rejections
-            order_type = trade.get('type')
-            if order_type not in ['limit', 'market']:
-                logger.warning(f"[-] SKIPPED: Type must be 'limit' or 'market', got '{order_type}' for {symbol} on {exch_id.capitalize()}.")
-                config_errors = True
-                continue
-
-            raw_amount_config = trade.get('amount')
-
-            # Missing CoinGecko mapping prevents price lookups
-            if base_coin.upper() not in coingecko_ids:
-                logger.error(f"[-] Error: '{base_coin}' not found in CoinGecko mapping. Add its CoinGecko ID under config.coingecko_ids in the strategy file.")
-                config_errors = True
-                continue
-
             max_deviation = cast(Number | str | None, trade.get('max_price_deviation'))
             
             # Calculate trade amount (includes deviation sanity check)
             try:
-                amount = calculate_dynamic_amount(exchange, symbol, raw_amount_config, side, max_deviation, coingecko_ids)
+                amount = calculate_dynamic_amount(exchange, symbol, trade['amount'], side, max_deviation, coingecko_ids)
             except Exception as e:
                 logger.error(f"[-] Error calculating dynamic amount for {symbol}: {error_text(e)}")
                 config_errors = True
@@ -602,7 +439,7 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
                 buffer = estimate_buy_buffer(
                     exchange,
                     symbol,
-                    cast(str, order_type),
+                    order_type,
                     trade.get('params'),
                     is_fixed_price=is_fixed_price,
                 )
@@ -661,7 +498,7 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
             valid_trades = [
                 trade
                 for trade in valid_trades
-                if cast(str, trade.get('exchange', '')).lower() not in balance_error_exchanges
+                if trade['exchange'] not in balance_error_exchanges
             ]
 
         logger.info("")
@@ -739,77 +576,29 @@ def execute_trades(
     else:
         raise ValueError("Either config_file or validated_config must be provided.")
 
-    trades = _drop_invalid_trades(_drop_unvalidated_trades(trades, use_sandbox))
-
-    # Batch all price lookups before execution
-    cg_requests, ticker_reqs_by_exch = collect_prefetch_requirements(trades)
+    trades = _drop_invalid_trades(_drop_unvalidated_trades(trades, use_sandbox), coingecko_ids)
 
     # Request-scope cache; shares global TTLCache via initialize_exchange()
     exchanges: dict[str, Exchange | None] = {}
-    exch_messages: dict[str, list[str]] = {}
 
-    # 1. Prefetch everything before starting execution loop (Parallelized)
     logger.info("")
-    with ThreadPoolExecutor() as executor:
-        futures_to_exchange: dict[Future[object], str | None] = {}
-        if cg_requests:
-            future = cast(Future[object], executor.submit(prefetch_coingecko_prices, cg_requests, coingecko_ids))
-            futures_to_exchange[future] = None
-
-        for exch_id, symbols in ticker_reqs_by_exch.items():
-            exchange = get_exchange(exch_id, use_sandbox, exchanges, exch_messages)
-            if exchange:
-                future = cast(Future[object], executor.submit(prefetch_tickers, exchange, list(symbols)))
-                futures_to_exchange[future] = exch_id
-            else:
-                _log_exchange_messages(exch_id, exchanges, exch_messages)
-
-        for future in as_completed(futures_to_exchange):
-            exch_id = futures_to_exchange[future]
-            try:
-                _ = future.result()
-            except Exception as e:
-                if exch_id:
-                    _log_exchange_messages(exch_id, exchanges, exch_messages)
-                logger.warning(f"[-] Warning: Prefetch task failed: {error_text(e)}")
-            else:
-                if exch_id:
-                    _log_exchange_messages(exch_id, exchanges, exch_messages)
+    # Created before the first order, so that an unexpected error cannot stop a half-finished run.
+    for trade in trades:
+        _ = get_exchange(cast(str, trade['exchange']), use_sandbox, exchanges)
+    _prefetch_coingecko(trades, coingecko_ids)
 
     for i, trade in enumerate(trades):
         if i > 0:
             logger.info("")
-        # Reject unsupported or malformed exchange IDs
-        raw_exch_id = trade.get('exchange')
-        if not isinstance(raw_exch_id, str) or not is_supported_exchange(raw_exch_id):
-            logger.warning(f"[-] SKIPPED: Invalid or unsupported exchange ID '{raw_exch_id or ''}'.")
+        exchange_id = cast(str, trade['exchange'])
+        symbol = cast(str, trade['symbol'])
+        side = cast(str, trade['side'])
+        order_type = cast(str, trade['type'])
+
+        exchange = get_exchange(exchange_id, use_sandbox, exchanges)
+        if not exchange:
             continue
 
-        exchange_id = raw_exch_id.lower()
-        exchange = get_exchange(exchange_id, use_sandbox, exchanges, exch_messages)
-        _log_exchange_messages(exchange_id, exchanges, exch_messages)
-        if not exchange: 
-            continue
-
-        symbol = trade.get('symbol')
-        if not isinstance(symbol, str) or not is_valid_symbol(symbol):
-            logger.warning(f"[-] SKIPPED: Invalid symbol format '{symbol}' for {exchange_id.capitalize()}. Expected 'BASE/QUOTE'.")
-            continue
-
-        # Validate side to prevent crashes from missing/invalid config
-        raw_side = trade.get('side')
-        if not isinstance(raw_side, str) or raw_side.lower() not in ['buy', 'sell']:
-            logger.warning(f"[-] SKIPPED: Invalid or missing side '{raw_side}' for {symbol} on {exchange_id.capitalize()}.")
-            continue
-        side = raw_side.lower()
-
-        # Validate order type to prevent API rejections
-        order_type = trade.get('type')
-        if order_type not in ['limit', 'market']:
-            logger.warning(f"[-] SKIPPED: Type must be 'limit' or 'market', got '{order_type}' for {symbol} on {exchange_id.capitalize()}.")
-            continue
-
-        raw_amount_config = trade.get('amount')
         raw_price = trade.get('price')
         raw_params = trade.get('params')
         params = cast(
@@ -819,16 +608,9 @@ def execute_trades(
         # Pull deviation setting from trades.yaml
         max_deviation = cast(Number | str | None, trade.get('max_price_deviation'))
 
-        # Guard against missing CoinGecko mapping (user may have overridden warnings)
-        base_coin = symbol.split('/')[0]
-        if base_coin.upper() not in coingecko_ids:
-            logger.warning(f"[-] SKIPPED: Cannot execute {symbol} because '{base_coin}' was not found in CoinGecko mapping. Add its CoinGecko ID under config.coingecko_ids in the strategy file.")
-            continue
-       
         # Calculate trade amount (includes deviation sanity check)
-        order_type = cast(str, order_type)
         try:
-            amount = calculate_dynamic_amount(exchange, symbol, raw_amount_config, side, max_deviation, coingecko_ids)
+            amount = calculate_dynamic_amount(exchange, symbol, trade['amount'], side, max_deviation, coingecko_ids)
         except Exception as e:
             logger.error(f"[-] Error calculating dynamic amount for {symbol}: {error_text(e)}")
             logger.info("")

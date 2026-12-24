@@ -8,13 +8,12 @@ from crypto_dca.config import COINGECKO_IDS
 from crypto_dca.core.execution import (
     parse_strategy_file,
     execute_trades,
-    collect_prefetch_requirements,
+    collect_coingecko_requests,
     check_balances_and_confirm,
     get_exchange,
     ValidatedConfig
 )
 from crypto_dca.core.balances import fetch_free_balances
-from crypto_dca.core.pricing_engine import prefetch_tickers, TICKER_CACHE
 
 
 def _write_eur_buy_strategy(tmp_path, exchange_id="coinbase", price_config=1):
@@ -149,7 +148,7 @@ trades:
         with (
             patch(
                 "crypto_dca.core.execution.initialize_exchange",
-                return_value=mock_exchange,
+                return_value=(mock_exchange, []),
             ),
             patch(
                 "crypto_dca.core.execution.calculate_dynamic_amount",
@@ -158,9 +157,6 @@ trades:
             patch(
                 "crypto_dca.core.execution.prefetch_coingecko_prices"
             ) as mock_prefetch_coingecko,
-            patch(
-                "crypto_dca.core.execution.prefetch_tickers"
-            ) as mock_prefetch_tickers,
         ):
             execute_trades(str(yaml_file))
 
@@ -169,7 +165,6 @@ trades:
             for call in mock_exchange.create_order.call_args_list
         ] == [{}, {"postOnly": True}]
         mock_prefetch_coingecko.assert_not_called()
-        mock_prefetch_tickers.assert_called_once_with(mock_exchange, [])
 
     def test_execute_trades_propagates_strategy_format_error(self, tmp_path):
         """Direct execution should reject a legacy list-only strategy file."""
@@ -195,7 +190,7 @@ trades:
         sample_yaml_new_format,
     ):
         """Should call create_order with the correct parameters."""
-        mock_init_exchange.return_value = mock_exchange
+        mock_init_exchange.return_value = (mock_exchange, [])
         mock_prefetch_coingecko.return_value = []
         mock_http_get.side_effect = AssertionError("Unexpected CoinGecko HTTP request")
         mock_amount.return_value = 0.001
@@ -223,7 +218,7 @@ trades:
         self, mock_price, mock_amount, mock_init_exchange, mock_parse, mock_exchange
     ):
         """Should NOT call parse_strategy_file when validated_config is provided."""
-        mock_init_exchange.return_value = mock_exchange
+        mock_init_exchange.return_value = (mock_exchange, [])
         mock_amount.return_value = 0.001
         mock_price.return_value = 50000.0
 
@@ -249,7 +244,7 @@ trades:
         self, mock_price, mock_amount, mock_init_exchange, mock_exchange, sample_yaml_new_format
     ):
         """Should execute only the provided trades when wrapped in ValidatedConfig."""
-        mock_init_exchange.return_value = mock_exchange
+        mock_init_exchange.return_value = (mock_exchange, [])
         mock_amount.return_value = 0.001
         mock_price.return_value = 50000.0
 
@@ -274,32 +269,6 @@ trades:
         assert first_call.kwargs["type"] == "limit"
         assert first_call.kwargs["side"] == "buy"
         assert first_call.kwargs["amount"] == pytest.approx(0.001)
-
-    @patch("crypto_dca.core.execution.initialize_exchange")
-    def test_skips_trade_when_coin_missing_from_coingecko(
-        self, mock_init_exchange, mock_exchange, tmp_path
-    ):
-        """Should skip a trade if the base coin is not in COINGECKO_IDS."""
-        mock_init_exchange.return_value = mock_exchange
-
-        yaml_content = """config:
-  use_sandbox: true
-
-trades:
-  - exchange: binance
-    symbol: FAKECOIN/USDC
-    type: limit
-    side: buy
-    amount: 100
-    price: 1.0
-    params: {}
-"""
-        yaml_file = tmp_path / "fake-trades.yaml"
-        yaml_file.write_text(yaml_content)
-
-        # Should not raise, just skip
-        execute_trades(str(yaml_file))
-        mock_exchange.create_order.assert_not_called()
 
     @pytest.mark.parametrize(
         ("error_type", "error_message", "expected_skipped_messages"),
@@ -521,166 +490,25 @@ trades:
         mock_amount.assert_not_called()
         mock_price.assert_not_called()
 
-    @patch("crypto_dca.core.execution.initialize_exchange")
-    def test_skips_trade_with_missing_side(self, mock_init_exchange, mock_exchange, tmp_path):
-        """Should skip a trade if the 'side' key is missing."""
-        mock_init_exchange.return_value = mock_exchange
-        yaml_content = """config:
-  use_sandbox: true
-trades:
-  - exchange: binance
-    symbol: BTC/USDC
-    type: limit
-    amount: 0.001
-    price: 50000
-"""
-        yaml_file = tmp_path / "missing-side.yaml"
-        yaml_file.write_text(yaml_content)
-        execute_trades(str(yaml_file))
-        mock_exchange.create_order.assert_not_called()
 
-    @patch("crypto_dca.core.execution.initialize_exchange")
-    def test_skips_trade_with_invalid_side(self, mock_init_exchange, mock_exchange, tmp_path):
-        """Should skip a trade if the 'side' is not buy or sell."""
-        mock_init_exchange.return_value = mock_exchange
-        yaml_content = """config:
-  use_sandbox: true
-trades:
-  - exchange: binance
-    symbol: BTC/USDC
-    side: hold
-    type: limit
-    amount: 0.001
-    price: 50000
-"""
-        yaml_file = tmp_path / "invalid-side.yaml"
-        yaml_file.write_text(yaml_content)
-        execute_trades(str(yaml_file))
-        mock_exchange.create_order.assert_not_called()
-
-    @patch("crypto_dca.core.execution.initialize_exchange")
-    def test_skips_trade_with_invalid_type(self, mock_init_exchange, mock_exchange, tmp_path):
-        """Should skip a trade if the 'type' is not limit or market."""
-        mock_init_exchange.return_value = mock_exchange
-        yaml_content = """config:
-  use_sandbox: true
-trades:
-  - exchange: binance
-    symbol: BTC/USDC
-    side: buy
-    type: stop_loss
-    amount: 0.001
-    price: 50000
-"""
-        yaml_file = tmp_path / "invalid-type.yaml"
-        yaml_file.write_text(yaml_content)
-        execute_trades(str(yaml_file))
-        mock_exchange.create_order.assert_not_called()
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"amount": 0.001}, []),
+        ({"amount": "0.001 BTC"}, []),
+        ({"amount": "100 USDC"}, []),
+        ({"amount": "100 eur"}, [("BTC", "EUR")]),
+        ({"amount": 0.001, "max_price_deviation": 0.03}, [("BTC", "USDC")]),
+        ({"amount": "100 EUR", "max_price_deviation": 0}, [("BTC", "EUR"), ("BTC", "USDC")]),
+    ],
+)
+def test_collects_the_prices_needed_from_coingecko(fields, expected):
+    trade = {"exchange": "binance", "symbol": "BTC/USDC", "side": "buy", **fields}
+    assert collect_coingecko_requests([trade, trade]) == expected
 
 
-class TestCollectPrefetchRequirements:
-    """Tests for the collect_prefetch_requirements() helper function.
-    
-    This function scans a trade list and predicts both CoinGecko lookups
-    and exchange ticker fetches so they can be batched.
-    """
-
-    def test_collects_sanity_check_requirements(self):
-        """When max_price_deviation is set, should collect both CG and ticker requests."""
-        trades = [{
-            "exchange": "binance",
-            "symbol": "BTC/USDC",
-            "side": "buy",
-            "amount": 0.001,
-            "max_price_deviation": 0.03
-        }]
-        cg_res, ticker_res = collect_prefetch_requirements(trades)
-        assert ("BTC", "USDC") in cg_res
-        assert "BTC/USDC" in ticker_res["binance"]
-
-    def test_collects_dynamic_amount_requirements(self):
-        """When amount is '100 EUR', should collect CG and potential Alt Native ticker."""
-        trades = [{
-            "exchange": "binance",
-            "symbol": "BTC/USDC",
-            "side": "buy",
-            "amount": "100 EUR",
-            "max_price_deviation": None
-        }]
-        cg_res, ticker_res = collect_prefetch_requirements(trades)
-        assert ("BTC", "EUR") in cg_res
-        assert "BTC/EUR" in ticker_res["binance"]
-
-    def test_collects_quote_currency_amount_requirements(self):
-        """When amount is '100 USDC' (quote), should collect native ticker only."""
-        trades = [{
-            "exchange": "binance",
-            "symbol": "BTC/USDC",
-            "side": "buy",
-            "amount": "100 USDC",
-            "max_price_deviation": None
-        }]
-        cg_res, ticker_res = collect_prefetch_requirements(trades)
-        assert cg_res == []
-        assert "BTC/USDC" in ticker_res["binance"]
-
-    def test_collects_buy_order_ticker_requirement(self):
-        """Buy orders with dynamic prices need tickers for cost estimation in pre-check."""
-        trades = [{
-            "exchange": "binance",
-            "symbol": "BTC/USDC",
-            "side": "buy",
-            "type": "limit",
-            "amount": 0.1,
-            "price": "mid_price"
-        }]
-        cg_res, ticker_res = collect_prefetch_requirements(trades)
-        assert "BTC/USDC" in ticker_res["binance"]
-
-    def test_skips_fixed_buy_order_ticker_requirement(self):
-        """Buy orders with FIXED prices do NOT need tickers for cost estimation."""
-        trades = [{
-            "exchange": "binance",
-            "symbol": "BTC/USDC",
-            "side": "buy",
-            "type": "limit",
-            "amount": 0.1,
-            "price": 50000
-        }]
-        cg_res, ticker_res = collect_prefetch_requirements(trades)
-        assert ticker_res.get("binance") == set()
-
-    def test_skips_malformed_trade_without_symbol(self):
-        """Trades missing a 'symbol' key or with invalid format should be skipped."""
-        trades = [
-            {"exchange": "binance", "side": "buy", "amount": 0.1},
-            {"exchange": "binance", "symbol": "INVALID", "side": "buy", "amount": 0.1},
-        ]
-        cg_res, ticker_res = collect_prefetch_requirements(trades)
-        assert cg_res == []
-        assert ticker_res == {}
-
-    def test_skips_invalid_side(self):
-        """Trades with invalid side (not 'buy' or 'sell') should be skipped."""
-        trades = [
-            {"exchange": "binance", "symbol": "BTC/USDC", "side": "hold", "amount": 0.1},
-        ]
-        cg_res, ticker_res = collect_prefetch_requirements(trades)
-        assert cg_res == []
-        assert "binance" not in ticker_res
-
-    def test_skips_missing_side(self):
-        """Trades missing the 'side' key should be skipped."""
-        trades = [
-            {"exchange": "binance", "symbol": "BTC/USDC", "amount": 0.1},
-        ]
-        cg_res, ticker_res = collect_prefetch_requirements(trades)
-        assert cg_res == []
-        assert "binance" not in ticker_res
-
-
-class TestPrefetchIntegration:
-    """Integration tests verifying that prefetch helpers are called."""
+class TestInitializationMessages:
+    """Setup messages of an exchange are logged once, although it has several trades."""
 
     @patch("crypto_dca.core.execution.fetch_free_balances")
     @patch("crypto_dca.core.execution.initialize_exchange")
@@ -717,27 +545,14 @@ trades:
         mock_fetch_balances.assert_not_called()
         assert caplog.messages.count("exchange initialization failed") == 1
 
-    @pytest.mark.parametrize("prefetch_result", [None, RuntimeError("prefetch failed")])
-    @patch("crypto_dca.core.execution.prefetch_tickers")
     @patch("crypto_dca.core.execution.fetch_free_balances", return_value={"EUR": 10})
     @patch("crypto_dca.core.pricing_engine.fetch_ticker_cached", return_value={"last": 1})
     @patch("crypto_dca.core.execution.initialize_exchange")
-    def test_funding_logs_initialization_when_prefetch_is_falsy_or_raises(
-        self,
-        mock_init,
-        mock_fetch_ticker,
-        mock_fetch_balances,
-        mock_prefetch,
-        tmp_path,
-        caplog,
-        prefetch_result,
+    def test_funding_logs_initialization(
+        self, mock_init, mock_fetch_ticker, mock_fetch_balances, tmp_path, caplog
     ):
         exchange = MagicMock()
         mock_init.return_value = (exchange, ["exchange initialized"])
-        if isinstance(prefetch_result, Exception):
-            mock_prefetch.side_effect = prefetch_result
-        else:
-            mock_prefetch.return_value = prefetch_result
 
         with caplog.at_level("INFO"):
             result = check_balances_and_confirm(
@@ -747,81 +562,8 @@ trades:
 
         assert isinstance(result, ValidatedConfig)
         assert caplog.messages.count("exchange initialized") == 1
-        mock_prefetch.assert_called_once_with(exchange, ["BTC/EUR"])
         mock_fetch_ticker.assert_called_once_with(exchange, "BTC/EUR")
         mock_fetch_balances.assert_called_once_with(exchange)
-        if isinstance(prefetch_result, Exception):
-            assert "Prefetch task failed: prefetch failed" in caplog.text
-
-    @patch(
-        "crypto_dca.core.execution.prefetch_tickers",
-        return_value=(["BTC/EUR"], "one ticker was unavailable"),
-    )
-    @patch("crypto_dca.core.execution.fetch_free_balances", return_value={"EUR": 10})
-    @patch("crypto_dca.core.pricing_engine.fetch_ticker_cached", return_value={"last": 1})
-    @patch("crypto_dca.core.execution.initialize_exchange")
-    def test_funding_logs_initialization_prefetch_warning_and_success_in_order(
-        self,
-        mock_init,
-        mock_fetch_ticker,
-        mock_fetch_balances,
-        mock_prefetch,
-        tmp_path,
-        caplog,
-    ):
-        exchange = MagicMock()
-        mock_init.return_value = (exchange, ["exchange initialized"])
-
-        with caplog.at_level("INFO"):
-            result = check_balances_and_confirm(
-                _write_eur_buy_strategy(tmp_path, price_config="mid_price"),
-                interactive=False,
-            )
-
-        assert isinstance(result, ValidatedConfig)
-        mock_prefetch.assert_called_once_with(exchange, ["BTC/EUR"])
-        mock_fetch_ticker.assert_called_once_with(exchange, "BTC/EUR")
-        messages = caplog.messages
-        init_index = messages.index("exchange initialized")
-        prefetch_index = next(
-            index for index, message in enumerate(messages)
-            if message == "[*] Prefetching 1 price(s) on Coinbase..."
-        )
-        warning_index = next(
-            index for index, message in enumerate(messages)
-            if "Ticker prefetch failed for Coinbase" in message
-        )
-        success_index = next(
-            index for index, message in enumerate(messages)
-            if "Successfully cached 1 price(s) on Coinbase: BTC/EUR" in message
-        )
-        assert init_index < prefetch_index < warning_index < success_index
-        assert messages.count("exchange initialized") == 1
-
-    @patch("crypto_dca.core.execution.initialize_exchange")
-    def test_execute_trades_logs_diagnostics_for_lazy_exchange_init(
-        self, mock_init, mock_exchange, caplog
-    ):
-        mock_init.return_value = (mock_exchange, ["lazy exchange initialized"])
-        config = ValidatedConfig(
-            trades=[{
-                "exchange": "binance",
-                "symbol": "INVALID",
-                "type": "limit",
-                "side": "buy",
-                "amount": 1,
-                "price": 1,
-            }],
-            use_sandbox=True,
-        )
-
-        with caplog.at_level("INFO"):
-            execute_trades(validated_config=config)
-
-        mock_init.assert_called_once_with("binance", True)
-        assert caplog.messages.count("lazy exchange initialized") == 1
-        assert "Invalid symbol format 'INVALID'" in caplog.text
-        mock_exchange.create_order.assert_not_called()
 
     @patch("crypto_dca.core.execution.initialize_exchange")
     def test_execute_trades_logs_failed_initialization_once_for_repeated_trades(
@@ -847,24 +589,16 @@ trades:
         mock_init.assert_called_once_with("binance", True)
         assert caplog.messages.count("exchange initialization failed") == 1
 
-    @pytest.mark.parametrize("prefetch_result", [None, RuntimeError("prefetch failed")])
-    @patch("crypto_dca.core.execution.prefetch_tickers")
     @patch("crypto_dca.core.execution.calculate_dynamic_price", return_value=1)
     @patch("crypto_dca.core.execution.initialize_exchange")
     def test_execute_trades_logs_initialization_diagnostics(
         self,
         mock_init,
         mock_dynamic_price,
-        mock_prefetch,
         mock_exchange,
         caplog,
-        prefetch_result,
     ):
         mock_init.return_value = (mock_exchange, ["direct execution initialized"])
-        if isinstance(prefetch_result, Exception):
-            mock_prefetch.side_effect = prefetch_result
-        else:
-            mock_prefetch.return_value = prefetch_result
         config = ValidatedConfig(
             trades=[{
                 "exchange": "binance",
@@ -881,7 +615,6 @@ trades:
             execute_trades(validated_config=config)
 
         assert caplog.messages.count("direct execution initialized") == 1
-        mock_prefetch.assert_called_once_with(mock_exchange, ["BTC/EUR"])
         mock_dynamic_price.assert_called_once_with(
             mock_exchange, "BTC/EUR", "mid_price"
         )
@@ -905,7 +638,7 @@ trades:
             ),
         ]
         exchange.fetch_trading_fee.return_value = {"taker": 0.0}
-        mock_init.return_value = exchange
+        mock_init.return_value = (exchange, [])
 
         with caplog.at_level("INFO"):
             result = check_balances_and_confirm(
@@ -928,7 +661,7 @@ trades:
         exchange.id = "bitstamp"
         exchange.fetch_balance.return_value = {"free": {"EUR": 3.0}}
         exchange.fetch_trading_fee.return_value = {"taker": 0.0}
-        mock_init.return_value = exchange
+        mock_init.return_value = (exchange, [])
 
         with caplog.at_level("INFO"):
             result = check_balances_and_confirm(
@@ -950,7 +683,7 @@ trades:
             _coinbase_page([], has_next=True, cursor="page-2"),
             RuntimeError("page 2 unavailable"),
         ]
-        mock_init.return_value = exchange
+        mock_init.return_value = (exchange, [])
 
         with caplog.at_level("INFO"):
             with patch("builtins.input", return_value=user_input):
@@ -1025,7 +758,7 @@ trades:
                 cursor=f"{private_value}-{exchange.fetch_balance.call_count}",
             )
 
-        with patch("crypto_dca.core.execution.initialize_exchange", return_value=exchange):
+        with patch("crypto_dca.core.execution.initialize_exchange", return_value=(exchange, [])):
             with caplog.at_level("INFO"):
                 with patch("builtins.input", return_value=user_input):
                     result = check_balances_and_confirm(_write_eur_buy_strategy(tmp_path))
@@ -1137,37 +870,18 @@ class TestCoinbaseBalanceReader:
         mock_init.assert_not_called()
 
     @patch("crypto_dca.core.execution.prefetch_coingecko_prices")
-    @patch("crypto_dca.core.execution.prefetch_tickers")
-    @patch("crypto_dca.core.execution.initialize_exchange")
-    @patch("crypto_dca.core.execution.calculate_dynamic_amount")
-    @patch("crypto_dca.core.execution.calculate_dynamic_price")
-    def test_execute_trades_calls_prefetch(self, mock_price, mock_amount, mock_init, mock_ticker_prefetch,
-                                           mock_cg_prefetch, mock_exchange, sample_yaml_new_format):
-        """execute_trades() should call prefetch helpers."""
-        mock_init.return_value = mock_exchange
-        mock_amount.return_value = 0.001
-        mock_price.return_value = 50000.0
-
-        execute_trades(sample_yaml_new_format)
-
-        mock_cg_prefetch.assert_called_once()
-        mock_ticker_prefetch.assert_called()
-
-    @patch("crypto_dca.core.execution.prefetch_coingecko_prices")
-    @patch("crypto_dca.core.execution.prefetch_tickers")
     @patch("crypto_dca.core.execution.initialize_exchange")
     @patch("crypto_dca.core.execution.calculate_dynamic_amount")
     @patch("crypto_dca.core.pricing_engine.fetch_ticker_cached")
     def test_check_balances_calls_prefetch_and_logs(
-        self, mock_ticker, mock_amount, mock_init, mock_ticker_prefetch,
+        self, mock_ticker, mock_amount, mock_init,
         mock_cg_prefetch, mock_exchange, sample_yaml_new_format, caplog
     ):
         """check_balances_and_confirm() should call prefetch and log."""
-        mock_init.return_value = mock_exchange
+        mock_init.return_value = (mock_exchange, [])
         mock_amount.return_value = 0.001
         mock_ticker.return_value = {"last": 50000.0}
         mock_cg_prefetch.return_value = ["BTC/USD"]
-        mock_ticker_prefetch.return_value = (["BTC/USDC", "ETH/USDC"], None)
 
         with caplog.at_level("INFO"):
             with patch("builtins.input", return_value="n"):
@@ -1175,24 +889,21 @@ class TestCoinbaseBalanceReader:
 
         assert result is None
         mock_cg_prefetch.assert_called_once()
-        mock_ticker_prefetch.assert_called()
         assert "Successfully cached 1 CoinGecko price(s)" in caplog.text
 
     @patch("crypto_dca.core.execution.prefetch_coingecko_prices")
-    @patch("crypto_dca.core.execution.prefetch_tickers")
     @patch("crypto_dca.core.execution.initialize_exchange")
     @patch("crypto_dca.core.execution.calculate_dynamic_amount")
     @patch("crypto_dca.core.pricing_engine.fetch_ticker_cached")
     def test_check_balances_returns_valid_trades_without_input_in_non_interactive_mode(
-        self, mock_ticker, mock_amount, mock_init, mock_ticker_prefetch,
+        self, mock_ticker, mock_amount, mock_init,
         mock_cg_prefetch, mock_exchange, sample_yaml_new_format
     ):
         """check_balances_and_confirm() should skip input and return ValidatedConfig when interactive=False."""
-        mock_init.return_value = mock_exchange
+        mock_init.return_value = (mock_exchange, [])
         mock_amount.return_value = 0.001
         mock_ticker.return_value = {"last": 50000.0}
         mock_cg_prefetch.return_value = ["BTC/USD"]
-        mock_ticker_prefetch.return_value = (["BTC/USDC", "ETH/USDC"], None)
 
         # No patch for builtins.input needed, as it shouldn't be called
         result = check_balances_and_confirm(sample_yaml_new_format, interactive=False)
@@ -1201,20 +912,18 @@ class TestCoinbaseBalanceReader:
         assert len(result.trades) == 2
 
     @patch("crypto_dca.core.execution.prefetch_coingecko_prices")
-    @patch("crypto_dca.core.execution.prefetch_tickers")
     @patch("crypto_dca.core.execution.initialize_exchange")
     @patch("crypto_dca.core.execution.calculate_dynamic_amount")
     @patch("crypto_dca.core.pricing_engine.fetch_ticker_cached")
     def test_check_balances_returns_valid_trades_on_confirm(
-        self, mock_ticker, mock_amount, mock_init, mock_ticker_prefetch,
+        self, mock_ticker, mock_amount, mock_init,
         mock_cg_prefetch, mock_exchange, sample_yaml_new_format
     ):
         """check_balances_and_confirm() should return a ValidatedConfig on 'y'."""
-        mock_init.return_value = mock_exchange
+        mock_init.return_value = (mock_exchange, [])
         mock_amount.return_value = 0.001
         mock_ticker.return_value = {"last": 50000.0}
         mock_cg_prefetch.return_value = ["BTC/USD"]
-        mock_ticker_prefetch.return_value = (["BTC/USDC", "ETH/USDC"], None)
 
         with patch("builtins.input", return_value="y"):
             result = check_balances_and_confirm(sample_yaml_new_format)
@@ -1224,20 +933,17 @@ class TestCoinbaseBalanceReader:
         assert result.use_sandbox is True
 
     @patch("crypto_dca.core.execution.prefetch_coingecko_prices")
-    @patch("crypto_dca.core.execution.prefetch_tickers")
     @patch("crypto_dca.core.execution.initialize_exchange")
     @patch("crypto_dca.core.execution.calculate_dynamic_amount")
     @patch("crypto_dca.core.pricing_engine.fetch_ticker_cached")
     def test_check_balances_separator_sequence_on_failure(
-        self, mock_ticker, mock_amount, mock_init, mock_ticker_prefetch,
+        self, mock_ticker, mock_amount, mock_init,
         mock_cg_prefetch, mock_exchange, sample_yaml_new_format, caplog
     ):
         """check_balances_and_confirm() should log separator ONLY after all trades and before balances."""
-        mock_init.return_value = mock_exchange
+        mock_init.return_value = (mock_exchange, [])
         
-        # Ensure prefetch mocks return correct tuple format
         mock_cg_prefetch.return_value = ["BTC/USD"]
-        mock_ticker_prefetch.return_value = (["BTC/USDC", "ETH/USDC"], None)
 
         # Mock side effect to log for the second call
         def amount_side_effect(exch, sym, amt, side, dev, coingecko_ids):
@@ -1326,7 +1032,7 @@ class TestGetExchange:
     def test_returns_cached_exchange(self, mock_init):
         """Should return an already-initialized exchange from the cache."""
         exchanges = {"binance": MagicMock()}
-        result = get_exchange("binance", True, exchanges, {})
+        result = get_exchange("binance", True, exchanges)
         assert result is exchanges["binance"]
         mock_init.assert_not_called()
 
@@ -1336,169 +1042,10 @@ class TestGetExchange:
         mock_ex = MagicMock()
         mock_init.return_value = (mock_ex, [])
         exchanges = {}
-        result = get_exchange("kraken", False, exchanges, {})
+        result = get_exchange("kraken", False, exchanges)
         assert result is mock_ex
         assert exchanges["kraken"] is mock_ex
         mock_init.assert_called_once_with("kraken", False)
-
-
-class TestPrefetchTickers:
-    """Tests for the prefetch_tickers() function in pricing_engine.py."""
-
-    def test_returns_empty_for_unsupported_exchange(self, capsys):
-        """Should return [] and warn when exchange doesn't support fetchTickers."""
-        exchange = MagicMock()
-        exchange.id = "bitmex"
-        exchange.has = {"fetchTickers": False}
-        result = prefetch_tickers(exchange, ["BTC/USDT"])
-        symbols, warning = result
-        assert symbols == []
-        assert warning is not None
-        assert "does not support fetchTickers" in warning
-
-    def test_returns_empty_for_no_symbols(self, capsys):
-        """Should return [] silently when no symbols are provided."""
-        exchange = MagicMock()
-        exchange.id = "binance"
-        exchange.has = {"fetchTickers": True}
-        result = prefetch_tickers(exchange, [])
-        symbols, warning = result
-        assert symbols == []
-        assert warning is None
-
-    def test_filters_already_cached_symbols(self):
-        """Should skip symbols already present in TICKER_CACHE."""
-        exchange = MagicMock()
-        exchange.id = "binance"
-        exchange.has = {"fetchTickers": True}
-        exchange.markets = {"BTC/USDT": {}, "ETH/USDT": {}}
-
-        TICKER_CACHE["binance:BTC/USDT"] = {"last": 50000.0}
-
-        exchange.fetch_tickers.return_value = {
-            "ETH/USDT": {"last": 3000.0},
-        }
-
-        result = prefetch_tickers(exchange, ["BTC/USDT", "ETH/USDT"])
-        symbols, warning = result
-        assert symbols == ["ETH/USDT"]
-        exchange.fetch_tickers.assert_called_once_with(["ETH/USDT"])
-
-    def test_populates_ticker_cache(self):
-        """Should populate TICKER_CACHE with prefetched ticker data."""
-        exchange = MagicMock()
-        exchange.id = "binance"
-        exchange.has = {"fetchTickers": True}
-        exchange.markets = {"BTC/USDT": {}, "ETH/USDT": {}}
-
-        exchange.fetch_tickers.return_value = {
-            "BTC/USDT": {"last": 50000.0, "bid": 49990.0},
-            "ETH/USDT": {"last": 3000.0, "bid": 2990.0},
-        }
-
-        result = prefetch_tickers(exchange, ["BTC/USDT", "ETH/USDT"])
-        symbols, warning = result
-        assert set(symbols) == {"BTC/USDT", "ETH/USDT"}
-        assert TICKER_CACHE["binance:BTC/USDT"] == {"last": 50000.0, "bid": 49990.0}
-        assert TICKER_CACHE["binance:ETH/USDT"] == {"last": 3000.0, "bid": 2990.0}
-
-    def test_filters_unrequested_symbols(self):
-        """Should only cache symbols that were explicitly requested."""
-        exchange = MagicMock()
-        exchange.id = "binance"
-        exchange.has = {"fetchTickers": True}
-        exchange.markets = {"BTC/USDT": {}, "ETH/USDT": {}, "SOL/USDT": {}}
-
-        exchange.fetch_tickers.return_value = {
-            "BTC/USDT": {"last": 50000.0},
-            "ETH/USDT": {"last": 3000.0},
-            "SOL/USDT": {"last": 100.0},
-        }
-
-        result = prefetch_tickers(exchange, ["BTC/USDT"])
-        symbols, warning = result
-        assert symbols == ["BTC/USDT"]
-        assert warning is None  # Extra symbols from exchange are not "unavailable"
-
-    def test_returns_empty_on_api_error(self, capsys):
-        """Should return [] and print warning when API call fails."""
-        exchange = MagicMock()
-        exchange.id = "binance"
-        exchange.has = {"fetchTickers": True}
-        exchange.markets = {"BTC/USDT": {}}
-        exchange.fetch_tickers.side_effect = Exception("Network timeout")
-
-        result = prefetch_tickers(exchange, ["BTC/USDT"])
-        symbols, warning = result
-        assert symbols == []
-        assert warning is not None
-        assert "Network timeout" in warning
-
-    def test_filters_out_invalid_symbols(self):
-        """Should filter out symbols not traded on the exchange and warn."""
-        exchange = MagicMock()
-        exchange.id = "binance"
-        exchange.has = {"fetchTickers": True}
-        exchange.markets = {"BTC/USDT": {}, "ETH/USDT": {}}
-
-        exchange.fetch_tickers.return_value = {
-            "BTC/USDT": {"last": 50000.0},
-        }
-
-        result = prefetch_tickers(exchange, ["BTC/USDT", "DOGE/EUR"])
-        symbols, warning = result
-        assert symbols == ["BTC/USDT"]
-        assert "DOGE/EUR" not in TICKER_CACHE
-        assert warning is not None
-        assert "DOGE/EUR" in warning
-
-    def test_returns_warning_when_all_symbols_filtered(self):
-        """Should return warning when all requested symbols are filtered out."""
-        exchange = MagicMock()
-        exchange.id = "binance"
-        exchange.has = {"fetchTickers": True}
-        exchange.markets = {"BTC/USDT": {}, "ETH/USDT": {}}
-
-        result = prefetch_tickers(exchange, ["DOGE/EUR", "INVALID/XXX"])
-        symbols, warning = result
-        assert symbols == []
-        assert warning is not None
-        assert "DOGE/EUR" in warning
-        assert "INVALID/XXX" in warning
-
-    def test_skips_market_filtering_if_markets_not_loaded(self):
-        """Should proceed without filtering if exchange.markets is empty."""
-        exchange = MagicMock()
-        exchange.id = "binance"
-        exchange.has = {"fetchTickers": True}
-        exchange.markets = {}  # Empty markets dict
-
-        exchange.fetch_tickers.return_value = {
-            "BTC/USDT": {"last": 50000.0},
-        }
-
-        result = prefetch_tickers(exchange, ["BTC/USDT"])
-        symbols, warning = result
-        assert symbols == ["BTC/USDT"]
-
-    def test_deduplicates_symbols(self):
-        """Should deduplicate symbols before fetching."""
-        exchange = MagicMock()
-        exchange.id = "binance"
-        exchange.has = {"fetchTickers": True}
-        exchange.markets = {"BTC/USDT": {}}
-
-        exchange.fetch_tickers.return_value = {
-            "BTC/USDT": {"last": 50000.0},
-        }
-
-        result = prefetch_tickers(exchange, ["BTC/USDT", "BTC/USDT", "BTC/USDT"])
-        symbols, warning = result
-        assert symbols == ["BTC/USDT"]
-        assert "binance:BTC/USDT" in TICKER_CACHE
-        # No warning: deduped to 1 symbol which was fetched successfully
-        assert warning is None
-        exchange.fetch_tickers.assert_called_once_with(["BTC/USDT"])
 
 
 @pytest.mark.parametrize(
@@ -1513,7 +1060,7 @@ def test_unavailable_price_skips_only_that_trade(tmp_path, monkeypatch, caplog, 
     """The quiet CLI warns about a buy without a price, and still places the other orders."""
     clients = {}
     for name in ("binance", "kraken"):
-        client = MagicMock(id=name, has={}, markets={})
+        client = MagicMock(id=name, markets={})
         client.amount_to_precision.side_effect = lambda symbol, amount: str(amount)
         client.fetch_balance.return_value = {"free": {"USDC": 1000.0}}
         client.create_order.return_value = {"id": "order-1"}

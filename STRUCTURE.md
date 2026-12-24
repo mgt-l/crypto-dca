@@ -16,7 +16,7 @@ src/crypto_dca/
     ├── pricing_engine.py  tickers, order books, CoinGecko, amounts, price protection
     ├── balances.py        free balances, including Coinbase paging
     ├── fees.py            fee and price buffer for buy orders
-    ├── validation.py      checks of trade values
+    ├── validation.py      checks of single trades
     ├── errors.py          error text without signed URLs
     └── types.py           shared types and CCXT protocols
 tests/                   pytest suite, fixtures in conftest.py
@@ -45,10 +45,10 @@ A local `strategies/` folder and `.env` are private and ignored by Git.
 | Environment setting | `config.py`, with `get_env_int` for whole numbers |
 | Built-in coin | `COINGECKO_IDS` in `config.py` |
 | Field under `config` | `parse_strategy_file`, and `ValidatedConfig` if execution needs it |
-| Check of a trade value | `check_trade_values` in `core/validation.py`, which runs before both the funding check and execution |
-| Check that needs the exchange or CoinGecko mapping | Both trade loops in `core/execution.py` |
+| Check of a trade | `check_trade` in `core/validation.py`, which runs before both the funding check and execution |
+| Check that needs the exchange client | Both trade loops in `core/execution.py` |
 | Price instruction | `calculate_dynamic_price` |
-| Amount conversion or price source | `calculate_dynamic_amount`, and `collect_prefetch_requirements` so that prices are batched |
+| Amount conversion or price source | `calculate_dynamic_amount`, and `collect_coingecko_requests` if it needs CoinGecko |
 | Exchange-specific balance reading | `fetch_free_balances` in `core/balances.py` |
 | Order rule or param restriction | `_create_order` in `core/execution.py` |
 | Exchange that can only check orders | `VALIDATE_ONLY_EXCHANGES`, after reviewing the Kraken-specific param handling and reply check in `_create_order` |
@@ -62,7 +62,7 @@ A local `strategies/` folder and `.env` are private and ignored by Git.
 | `test_config.py`, `test_config_ttl.py` | Built-in IDs, `.env` discovery, cache lifetimes |
 | `test_coingecko_ids.py` | Custom CoinGecko IDs in strategies |
 | `test_exchange_setup.py` | Credentials, sandbox mode, client cache |
-| `test_execution.py` | Parsing, prefetching, funding check, Coinbase balances, execution |
+| `test_execution.py` | Parsing, CoinGecko requests, funding check, Coinbase balances, execution |
 | `test_order_safety.py` | Unclear replies, order check replies, the post-only retry, market order sizes, invalid values |
 | `test_sandbox_mode.py` | Sandbox and live separation, Kraken order checks |
 | `test_pricing_engine.py`, `test_fees.py` | Prices, amounts, CoinGecko, fee buffer |

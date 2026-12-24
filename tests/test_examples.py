@@ -21,7 +21,6 @@ def test_example_is_a_valid_sandbox_strategy(
     path, mock_exchange, mock_env_vars, monkeypatch
 ):
     """Every trade in an example passes the public pre-trade check in sandbox mode."""
-    mock_exchange.has = {}
     mock_exchange.fetch_balance.return_value["free"]["USDT"] = 10000.0
 
     def get(_url, *, params, **_kwargs):

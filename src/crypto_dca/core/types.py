@@ -14,14 +14,11 @@ class Exchange(Protocol):
     """The subset of the CCXT exchange interface used by this package."""
 
     id: str
-    has: Mapping[str, object]
     markets: Mapping[str, object]
     options: Mapping[str, object]
     isSandboxModeEnabled: bool
 
     def fetch_ticker(self, symbol: str) -> Ticker: ...
-
-    def fetch_tickers(self, symbols: list[str]) -> Mapping[str, Ticker]: ...
 
     def fetch_order_book(self, symbol: str, *, limit: int) -> Mapping[str, object]: ...
 

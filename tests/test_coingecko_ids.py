@@ -31,7 +31,6 @@ AVAX_IDS = "  coingecko_ids:\n    avax: avalanche-2\n"
 @pytest.fixture
 def coingecko(mock_exchange, mock_env_vars, monkeypatch):
     """Mock the exchange and CoinGecko, returning the requested CoinGecko parameters."""
-    mock_exchange.has = {}
     requests: list[tuple[str, set[str]]] = []
 
     def get(_url, *, params, **_kwargs):

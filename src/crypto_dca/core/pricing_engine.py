@@ -12,19 +12,10 @@ from cachetools import cached, TTLCache
 from requests.utils import get_environ_proxies, select_proxy
 from urllib3.util import parse_url
 from crypto_dca.config import COINGECKO_IDS, TICKER_CACHE_TTL, ORDERBOOK_CACHE_TTL
-from crypto_dca.core.errors import error_text
 from crypto_dca.core.types import Exchange, Number, Ticker
-from crypto_dca.core.validation import parse_amount, parse_max_deviation, parse_price
+from crypto_dca.core.validation import is_valid_symbol, parse_amount, parse_max_deviation, parse_price
 
 logger = logging.getLogger(__name__)
-
-
-def is_valid_symbol(symbol: object) -> bool:
-    """Validates that a symbol string follows the 'BASE/QUOTE' format."""
-    if not isinstance(symbol, str) or symbol.count('/') != 1:
-        return False
-    base, quote = symbol.split('/')
-    return bool(base.strip()) and bool(quote.strip())
 
 
 # Connection pooling reduces overhead across multiple CoinGecko requests
@@ -34,10 +25,7 @@ HTTP_SESSION = requests.Session()
 PRICE_CACHE: dict[str, float] = {}
 PRICE_LOCK = threading.Lock()
 
-# Short-lived caches for exchange data to reduce redundant network calls
-# Pre-populated during pre-trade check via prefetch_tickers(), then reused during trade execution
-# via fetch_ticker_cached() which performs cache-first lookups. TTL ensures prices don't stale
-# excessively while allowing reuse across multiple trade calculations without API calls.
+# Short-lived caches, so that the funding check and the execution can share prices.
 TICKER_CACHE: TTLCache[str, Ticker] = TTLCache[str, Ticker](maxsize=100, ttl=TICKER_CACHE_TTL)
 TICKER_LOCK = threading.Lock()
 
@@ -112,14 +100,9 @@ def _ticker_cache_key(exchange: Exchange, symbol: str) -> str:
 
 @cached(cache=TICKER_CACHE, key=_ticker_cache_key, lock=TICKER_LOCK)
 def fetch_ticker_cached(exchange: Exchange, symbol: str) -> Ticker:
-    """Fetches ticker data with a short-lived cache to reduce redundant network calls.
-    
-    Cache-first lookup: returns cached ticker if present and within TTL,
-    otherwise fetches from exchange API and caches the result. This enables
-    reuse of data pre-populated by prefetch_tickers() during pre-trade check.
-    """
-    # @cached(TICKER_CACHE) returns the stored value if present, skipping this body entirely
+    """Fetches ticker data with a short-lived cache to reduce redundant network calls."""
     return exchange.fetch_ticker(symbol)
+
 
 def fetch_last_price(exchange: Exchange, symbol: str) -> Number:
     """Return the last price from the cached ticker, or raise an error if it is unusable."""
@@ -128,78 +111,6 @@ def fetch_last_price(exchange: Exchange, symbol: str) -> Number:
         raise ValueError("the exchange returned no valid last price")
     return price
 
-
-def prefetch_tickers(exchange: Exchange, symbols: list[str]) -> tuple[list[str], str | None]:
-    """Pre-populates TICKER_CACHE with exchange ticker data ahead of trade execution.
-    
-    Called during pre-trade funding check to batch fetch multiple tickers in a single
-    API call. Stores results in TICKER_CACHE for reuse by fetch_ticker_cached() during
-    trade execution, avoiding redundant network calls.
-    """
-    if not symbols or not exchange.has.get('fetchTickers'):
-        if symbols:
-            return [], f"{exchange.id.capitalize()} does not support fetchTickers, falling back to individual requests"
-        return [], None
-
-    # Deduplicate and filter out already cached symbols
-    with TICKER_LOCK:
-        to_fetch = [s for s in set(symbols) if _ticker_cache_key(exchange, s) not in TICKER_CACHE]
-
-    if not to_fetch:
-        return [], None
-
-    # Ensure markets are loaded to validate symbols against this exchange
-    if hasattr(exchange, 'load_markets') and callable(exchange.load_markets):
-        try:
-            _ = exchange.load_markets()
-        except Exception:
-            pass  # Proceed without market filtering if load fails
-
-    # Filter out symbols not traded on this exchange
-    invalid_symbols: set[str] = set()
-    if hasattr(exchange, 'markets') and exchange.markets:
-        original_to_fetch = set(to_fetch)
-        to_fetch = [s for s in to_fetch if s in exchange.markets]
-        invalid_symbols = original_to_fetch - set(to_fetch)
-
-    # Accumulate all failed symbols here
-    all_failed = set(invalid_symbols)
-
-    if not to_fetch:
-        warning = f"{len(all_failed)} symbol(s) not available: {', '.join(sorted(all_failed))}"
-        return [], warning
-
-    try:
-        # CCXT's fetchTickers typically takes a list of symbols
-        tickers = exchange.fetch_tickers(to_fetch)
-
-        # Partial success handling - process what we got into the cache
-        requested_set = set(to_fetch)
-        prefetched_symbols: list[str] = []
-        
-        if isinstance(tickers, dict):
-            for symbol, ticker_data in tickers.items():
-                if symbol in requested_set:
-                    cache_key = _ticker_cache_key(exchange, symbol)
-                    with TICKER_LOCK:
-                        TICKER_CACHE[cache_key] = ticker_data
-                    prefetched_symbols.append(symbol)
-
-        # Detect symbols that failed to return in the batch
-        failed_batch = requested_set - set(prefetched_symbols)
-        all_failed.update(failed_batch)
-
-        warning = f"{len(all_failed)} symbol(s) not available: {', '.join(sorted(all_failed))}" if all_failed else None
-
-        return prefetched_symbols, warning
-
-    except Exception as e:
-        # Total failure: report invalid symbols + the batch failure
-        warning_parts: list[str] = []
-        if all_failed:
-            warning_parts.append(f"{len(all_failed)} symbol(s) not available: {', '.join(sorted(all_failed))}")
-        warning_parts.append(f"Batch fetch failed: {error_text(e)}")
-        return [], ", ".join(warning_parts)
 
 def _order_book_cache_key(exchange: Exchange, symbol: str, limit: int = 5) -> str:
     return f"{_market_id(exchange)}:{symbol}:{limit}"
