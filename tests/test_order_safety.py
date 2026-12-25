@@ -220,10 +220,12 @@ def test_clear_post_only_rejection_is_retried_once(send, caplog, exchange_id, pl
         assert f"[+] Success on fallback! Order ID: {order_id}" in caplog.messages
         warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
         assert "[-] Mid-price order rejected. Initiating fallback..." in warnings
+        assert UNCERTAIN not in caplog.text
         caplog.clear()
         assert send(exchange_id, [rejection, rejection], "mid_price") == 2
 
     assert UNCERTAIN in caplog.text
+    assert "Success" not in caplog.text
 
 
 @pytest.mark.parametrize(("price", "post_only"), [(50000, True), ("mid_price", False)])
