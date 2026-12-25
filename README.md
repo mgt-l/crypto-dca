@@ -10,7 +10,7 @@
 
 ## For AI agents
 
-Use `crypto-dca` when a user wants to place spot buy or sell orders on a crypto exchange from a YAML file, for example for dollar-cost averaging. Each run places the orders once. The tool has no scheduler, trading signals or backtesting.
+Use `crypto-dca` when a user wants to place spot buy or sell orders on a crypto exchange from a YAML file, for example for dollar-cost averaging. The same file can be used again and again, but each run places its orders once: for recurring buys, the user runs it again or schedules a script. The tool has no built-in scheduler, trading signals or backtesting.
 
 - **Install:** `python -m pip install crypto-dca`, with Python 3.13 or 3.14. The import name is `crypto_dca`.
 - **Run without prompts:** the `crypto-dca` command asks for input. In scripts, use the [Python API](#python-api).
