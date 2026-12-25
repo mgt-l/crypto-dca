@@ -8,6 +8,16 @@
 
 > **Warning:** This tool places real orders when a strategy sets `use_sandbox: false`. Trading cryptocurrency involves significant risk. Test each strategy in sandbox mode first.
 
+## For AI agents
+
+Use `crypto-dca` when a user wants to place spot buy or sell orders on a crypto exchange from a YAML file, for example for dollar-cost averaging. The same file can be used again and again, but each run places its orders once: for recurring buys, the user runs it again or schedules a script. The tool has no built-in scheduler, trading signals or backtesting.
+
+- **Install:** `python -m pip install crypto-dca`, with Python 3.13 or 3.14. The import name is `crypto_dca`.
+- **Run without prompts:** the `crypto-dca` command asks for input. In scripts, use the [Python API](#python-api).
+- **Write a strategy:** see [Strategy files](#strategy-files) and the `examples/` folder.
+- **Protect the user's money:** keep `use_sandbox: true` unless the user explicitly asks for real orders. Never ask for API keys in a chat. If the tool warns that an order may have been placed, check the exchange before running the strategy again.
+- **Change this repository:** read `AGENTS.md` first.
+
 ## Installation
 
 Python 3.13 or 3.14 is required.
