@@ -10,7 +10,6 @@ import pytest
 
 import crypto_dca
 from crypto_dca.cli import main, select_strategy_file
-from crypto_dca.core.execution import ValidatedConfig
 
 
 class TestSelectStrategyFile:
@@ -163,23 +162,56 @@ class TestMain:
         mock_initialize_exchange.assert_not_called()
         mock_execute_trades.assert_not_called()
 
-    @patch("crypto_dca.cli.execute_trades")
-    @patch("crypto_dca.cli.check_balances_and_confirm")
-    @patch("builtins.input", return_value="1")
-    def test_executes_confirmed_trades_on_success(
-        self, mock_input, mock_check, mock_execute_trades, monkeypatch, tmp_path
+    @pytest.mark.parametrize("answer", ["", "yes"])
+    def test_enter_and_yes_place_the_orders(
+        self, mock_exchange, tmp_path, monkeypatch, caplog, answer
     ):
-        """A successfully validated strategy should continue through normal execution."""
-        strategy = tmp_path / "strategy.yaml"
-        strategy.write_text("trades: []")
-        monkeypatch.setattr("sys.argv", ["crypto-dca", "--strategies-dir", str(tmp_path)])
-        validated = ValidatedConfig(
-            trades=[{"exchange": "binance"}],
-            use_sandbox=True,
+        """The prompt offers Enter; the other tests answer with y."""
+        (tmp_path / "plan.yaml").write_text(
+            "trades:\n  - {exchange: binance, symbol: BTC/USDC, type: limit, amount: 0.001, "
+            + "price: 50000, side: buy}\n"
         )
-        mock_check.return_value = validated
+        monkeypatch.setattr("sys.argv", ["crypto-dca", "--strategies-dir", str(tmp_path)])
 
-        main()
+        with (
+            patch(
+                "crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])
+            ),
+            patch("builtins.input", side_effect=["1", answer]),
+            caplog.at_level("INFO"),
+        ):
+            main()
 
-        mock_check.assert_called_once_with(str(strategy))
-        mock_execute_trades.assert_called_once_with(validated_config=validated)
+        mock_exchange.create_order.assert_called_once()
+        assert "[+] Success! Order ID: test-order-123" in caplog.messages
+
+    @pytest.mark.parametrize(
+        ("side", "answer", "message"),
+        [
+            ("buy", "n", "Trade execution aborted by user."),
+            ("buy", "x", "Trade execution aborted by user."),
+            ("hold", "y", "No valid trades to execute"),
+        ],
+    )
+    def test_ends_normally_without_orders(
+        self, mock_exchange, tmp_path, monkeypatch, caplog, side, answer, message
+    ):
+        """Any answer other than Enter, y or yes places no orders."""
+        (tmp_path / "plan.yaml").write_text(
+            "trades:\n  - {exchange: binance, symbol: BTC/USDC, type: limit, amount: 0.001, "
+            + f"price: 50000, side: {side}}}\n"
+        )
+        monkeypatch.setattr("sys.argv", ["crypto-dca", "--strategies-dir", str(tmp_path)])
+
+        with (
+            patch(
+                "crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])
+            ),
+            patch("builtins.input", side_effect=["1", answer]),
+            caplog.at_level("INFO"),
+        ):
+            main()
+
+        assert message in caplog.text
+        assert "Starting trade execution" not in caplog.text
+        mock_exchange.create_order.assert_not_called()

@@ -11,6 +11,27 @@ from unittest.mock import MagicMock, patch
 from crypto_dca.core.exchange_setup import EXCHANGE_INSTANCES
 from crypto_dca.core.pricing_engine import TICKER_CACHE, ORDERBOOK_CACHE, PRICE_CACHE
 
+# More workers were slower, because each one has to import CCXT.
+LOCAL_WORKERS = 4
+
+
+@pytest.hookimpl(tryfirst=True)  # before pytest-xdist reads the option
+def pytest_cmdline_main(config):
+    """Run the whole suite in parallel, unless on CI or without pytest-xdist.
+
+    Files or tests given as arguments run serially, because starting the workers would take longer.
+    """
+    if (
+        config.pluginmanager.hasplugin("xdist")
+        and not hasattr(config, "workerinput")
+        and not os.environ.get("CI")
+        and config.args_source is pytest.Config.ArgsSource.TESTPATHS
+        and config.option.numprocesses is None
+        and not config.option.usepdb
+        and not config.option.trace
+    ):
+        config.option.numprocesses = LOCAL_WORKERS
+
 
 @pytest.fixture
 def mock_exchange():

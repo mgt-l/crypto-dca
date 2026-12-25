@@ -229,14 +229,16 @@ def test_every_check_shows_that_other_keys_are_used(requests, tmp_path, caplog):
     """Also if the client already exists, for example after a reload."""
     strategy = tmp_path / "plan.yaml"
     strategy.write_text(
-        "config: {credentials: {binance: binance_dca}}\ntrades:\n" + TRADE % ("binance", "{}")
+        "config: {credentials: {binance: binance_dca}}\ntrades:\n"
+        + TRADE % ("binance", "{}") + TRADE % ("kraken", "{validate: true}")
     )
 
     with caplog.at_level("INFO"):
         for _ in range(2):
             check_balances_and_confirm(str(strategy), interactive=False)
 
-    assert caplog.messages.count("[*] Binance uses the API key chosen with 'credentials'.") == 2
+    shown = [message for message in caplog.messages if "chosen with 'credentials'" in message]
+    assert shown == ["[*] Binance uses the API key chosen with 'credentials'."] * 2
 
 
 def test_empty_name_does_not_select_the_default_keys(requests):

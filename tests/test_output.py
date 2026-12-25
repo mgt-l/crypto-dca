@@ -6,7 +6,7 @@ import threading
 import traceback
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import ccxt
 import pytest
@@ -78,7 +78,8 @@ def binance():
         client.urls["api"] = dict.fromkeys(
             client.urls["api"], f"http://127.0.0.1:{server.server_port}"
         )
-        thread = threading.Thread(target=server.serve_forever)
+        # The default interval would delay the shutdown by half a second.
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         yield client, received
         server.shutdown()
@@ -181,6 +182,11 @@ def test_loading_markets_is_logged_only_for_the_first_request(mock_exchange, cap
             TRADE + TRADE.replace("buy", "sell"), {"USDC": 1.0, "BTC": None}, 0,
             [SKIPPED], [STILL_SENT], id="low-funds-on-a-skipped-exchange",
         ),
+        # Enough BTC for the second order does not hide that USDC is missing for the first.
+        pytest.param(
+            TRADE + TRADE.replace("buy", "sell"), {"USDC": 1.0, "BTC": 1.0}, 2,
+            [STILL_SENT], [SKIPPED], id="low-funds-of-the-first-coin",
+        ),
         pytest.param(TRADE, {"USDC": 1000.0}, 1, [], [STILL_SENT, SKIPPED], id="no-issues"),
     ],
 )
@@ -202,6 +208,33 @@ def test_warning_says_which_orders_are_still_sent(
     assert mock_exchange.create_order.call_count == sent
     assert all(text in caplog.text for text in shown)
     assert not any(text in caplog.text for text in hidden)
+    # The reasons are visible with --quiet too.
+    assert ("WARNING: Pre-trade checks found issues:" in caplog.text) is bool(shown)
+    assert ("Insufficient funds detected" in caplog.text) is (STILL_SENT in shown)
+    assert ("Configuration or API errors detected" in caplog.text) is (SKIPPED in shown)
+
+
+def test_low_funds_on_one_exchange_are_reported_although_the_next_has_enough(tmp_path, caplog):
+    clients = {}
+    for name, free in (("binance", 1.0), ("bybit", 1000.0)):
+        client = MagicMock(id=name, markets={})
+        client.amount_to_precision.side_effect = lambda _symbol, amount: str(amount)
+        client.fetch_balance.return_value = {"free": {"USDC": free}}
+        clients[name] = client
+    (tmp_path / "plan.yaml").write_text("trades:\n" + TRADE + TRADE.replace("binance", "bybit"))
+
+    with (
+        patch(
+            "crypto_dca.core.execution.initialize_exchange",
+            side_effect=lambda name, *_, **__: (clients[name], []),
+        ),
+        # Otherwise the order of the replies would be random.
+        patch("crypto_dca.core.execution.as_completed", list),
+    ):
+        validated = check_balances_and_confirm(str(tmp_path / "plan.yaml"), interactive=False)
+
+    assert validated is not None and len(validated.trades) == 2
+    assert STILL_SENT in caplog.text
 
 
 def test_unavailable_exchange_counts_as_skipped(tmp_path, caplog):

@@ -47,6 +47,7 @@ testpaths = ["tests"]
 test = ["pytest"]
 dev = [
     "basedpyright==1.40.2",
+    "pytest-xdist",
     "types-PyYAML",
     "types-cachetools",
     "types-requests",

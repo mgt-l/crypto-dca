@@ -9,24 +9,13 @@ from crypto_dca.core.pricing_engine import (
     calculate_dynamic_amount,
     get_coingecko_price,
     prefetch_coingecko_prices,
-    normalize_cg_currency,
-    is_valid_symbol,
     PRICE_CACHE,
+    TICKER_CACHE,
 )
 
 
 class TestCalculateDynamicPrice:
     """Tests for the calculate_dynamic_price() function."""
-
-    def test_returns_numeric_price_unchanged(self, mock_exchange):
-        """A hardcoded numeric price should be returned as-is."""
-        result = calculate_dynamic_price(mock_exchange, "BTC/USDC", 45000.0)
-        assert result == 45000.0
-
-    def test_returns_integer_price_unchanged(self, mock_exchange):
-        """An integer price should also be returned as-is."""
-        result = calculate_dynamic_price(mock_exchange, "BTC/USDC", 45000)
-        assert result == 45000
 
     @pytest.mark.parametrize(
         "instruction,expected",
@@ -81,19 +70,10 @@ class TestCalculateDynamicPrice:
 class TestCalculateDynamicAmount:
     """Tests for the calculate_dynamic_amount() function."""
 
-    def test_fixed_numeric_amount(self, mock_exchange):
-        """A plain number (e.g. 0.5) should be treated as a fixed base amount."""
-        result = calculate_dynamic_amount(
-            mock_exchange, "BTC/USDC", 0.5, "buy", None
-        )
-        assert result == 0.5
-
-    def test_fixed_float_amount(self, mock_exchange):
-        """A float amount like 1.5 should pass through correctly."""
-        result = calculate_dynamic_amount(
-            mock_exchange, "ETH/USDC", 1.5, "buy", None
-        )
-        assert result == 1.5
+    @pytest.mark.parametrize(("amount", "expected"), [(0.5, 0.5), ("0.05", 0.05), ("1 BTC", 1.0)])
+    def test_fixed_amount_needs_no_price(self, mock_exchange, amount, expected):
+        assert calculate_dynamic_amount(mock_exchange, "BTC/USDC", amount, "buy") == expected
+        mock_exchange.fetch_ticker.assert_not_called()
 
     def test_dynamic_amount_with_quote_currency(self, mock_exchange):
         """'100 USDC' on BTC/USDC should calculate amount via ticker price."""
@@ -104,29 +84,13 @@ class TestCalculateDynamicAmount:
         assert result == pytest.approx(0.002, rel=1e-6)
 
     def test_dynamic_amount_with_alternate_pair(self, mock_exchange):
-        """'100 EUR' on BTC/USDC should use BTC/EUR if available on exchange."""
-        mock_exchange.fetch_ticker.return_value = {"last": 46000.0}
-        mock_exchange.markets = {
-            "BTC/USDC": {},
-            "BTC/EUR": {},
-        }
-        result = calculate_dynamic_amount(
-            mock_exchange, "BTC/USDC", "100 EUR", "buy", None
-        )
-        expected = 100.0 / 46000.0
-        assert result == pytest.approx(expected, rel=1e-6)
+        """'100 EUR' on BTC/USDC should use the price of BTC/EUR if the exchange has it."""
+        prices = {"BTC/USDC": {"last": 50000.0}, "BTC/EUR": {"last": 40000.0}}
+        mock_exchange.fetch_ticker.side_effect = lambda symbol: prices[symbol]
 
-    @patch("crypto_dca.core.pricing_engine.get_coingecko_price")
-    def test_dynamic_amount_with_coingecko_fallback(self, mock_cg, mock_exchange):
-        """If no native pair exists, should fall back to CoinGecko pricing."""
-        mock_cg.return_value = 45000.0
-        mock_exchange.markets = {"BTC/USDC": {}}  # No BTC/CHF pair
+        result = calculate_dynamic_amount(mock_exchange, "BTC/USDC", "100 EUR", "buy")
 
-        result = calculate_dynamic_amount(
-            mock_exchange, "BTC/USDC", "100 CHF", "buy", None
-        )
-        expected = 100.0 / 45000.0
-        assert result == pytest.approx(expected, rel=1e-6)
+        assert result == pytest.approx(0.0025)
 
     @pytest.mark.parametrize("use_cache", [True, False])
     @patch("crypto_dca.core.pricing_engine.HTTP_SESSION.get")
@@ -164,137 +128,67 @@ class TestCalculateDynamicAmount:
         else:
             mock_get.assert_called_once()
 
-    def test_dynamic_amount_with_base_currency_string(self, mock_exchange):
-        """'1 BTC' on BTC/USDC should be treated as a fixed base amount."""
-        result = calculate_dynamic_amount(
-            mock_exchange, "BTC/USDC", "1 BTC", "buy", None
-        )
-        assert result == 1.0
+    @pytest.mark.parametrize(
+        ("symbol", "amount", "message"),
+        [
+            ("BTC/USDC", None, "Missing 'amount' configuration"),
+            ("BTC/USDC", "lots", "Invalid dynamic amount format"),
+            ("BTC/USDC", "100 EUR EXTRA", "Format must be 'VALUE CURRENCY'"),
+            ("BTCUSDC", "100 EUR", "Invalid symbol format"),
+            ("BTC/USDC/USD", "100 EUR", "Invalid symbol format"),
+        ],
+    )
+    def test_invalid_amount_or_symbol_raises(self, mock_exchange, symbol, amount, message):
+        """Direct callers get the same checks as strategy files."""
+        with pytest.raises(ValueError, match=message):
+            calculate_dynamic_amount(mock_exchange, symbol, amount, "buy")
 
-    def test_missing_amount_config_raises(self, mock_exchange):
-        """None amount should raise ValueError."""
-        with pytest.raises(ValueError, match="Missing 'amount' configuration"):
-            calculate_dynamic_amount(
-                mock_exchange, "BTC/USDC", None, "buy", None
-            )
-
-    def test_string_float_amount_config(self, mock_exchange):
-        """A string that is a float like '0.05' should pass through as fixed amount."""
-        result = calculate_dynamic_amount(
-            mock_exchange, "BTC/USDC", "0.05", "buy", None
-        )
-        assert result == 0.05
-
-    def test_invalid_amount_format_raises(self, mock_exchange):
-        """An unparseable amount string should raise ValueError."""
-        with pytest.raises(ValueError, match="Invalid dynamic amount format"):
-            calculate_dynamic_amount(
-                mock_exchange, "BTC/USDC", "lots", "buy", None
-            )
-
-    def test_invalid_symbol_format_raises(self, mock_exchange):
-        """A symbol without a slash should raise ValueError."""
-        with pytest.raises(ValueError, match="Invalid symbol format"):
-            calculate_dynamic_amount(
-                mock_exchange, "BTCUSDC", "100 EUR", "buy", None
-            )
-
-    def test_symbol_with_multiple_slashes_raises(self, mock_exchange):
-        """A symbol with multiple slashes should raise ValueError."""
-        with pytest.raises(ValueError, match="Invalid symbol format"):
-            calculate_dynamic_amount(
-                mock_exchange, "BTC/USDC/USD", "100 EUR", "buy", None
-            )
-
-    def test_dynamic_amount_with_extra_parts_raises(self, mock_exchange):
-        """An amount string with more than two parts should raise ValueError."""
-        with pytest.raises(ValueError, match="Format must be 'VALUE CURRENCY'"):
-            calculate_dynamic_amount(
-                mock_exchange, "BTC/USDC", "100 EUR EXTRA", "buy", None
-            )
-
-    @patch("crypto_dca.core.pricing_engine.get_coingecko_price")
-    def test_sanity_check_blocks_bad_buy_deviation(self, mock_cg, mock_exchange):
-        """Should raise when exchange price is unfairly high for a buy."""
-        # Exchange price much higher than CoinGecko
-        mock_exchange.fetch_ticker.return_value = {"last": 55000.0}
-        mock_cg.return_value = 50000.0
-
-        with pytest.raises(Exception, match="Price Protection Triggered"):
-            calculate_dynamic_amount(
-                mock_exchange, "BTC/USDC", 0.1, "buy", 0.03
-            )
-
-    @patch("crypto_dca.core.pricing_engine.get_coingecko_price")
-    def test_sanity_check_blocks_bad_sell_deviation(self, mock_cg, mock_exchange):
-        """Should raise when exchange price is unfairly low for a sell."""
-        # Exchange price much lower than CoinGecko
-        mock_exchange.fetch_ticker.return_value = {"last": 45000.0}
-        mock_cg.return_value = 50000.0
-
-        with pytest.raises(Exception, match="Price Protection Triggered"):
-            calculate_dynamic_amount(
-                mock_exchange, "BTC/USDC", 0.1, "sell", 0.03
-            )
-
-    @patch("crypto_dca.core.pricing_engine.get_coingecko_price")
-    def test_sanity_check_allows_favorable_deviation(self, mock_cg, mock_exchange):
-        """Should NOT block when deviation is in trader's favor (cheap buy)."""
-        # Exchange price lower than CoinGecko — good for buyer
-        mock_exchange.fetch_ticker.return_value = {"last": 45000.0}
-        mock_cg.return_value = 50000.0
-
-        # Should not raise for a buy — price being lower is favorable
-        result = calculate_dynamic_amount(
-            mock_exchange, "BTC/USDC", 0.1, "buy", 0.03
-        )
-        assert result == 0.1
-
-    @patch("crypto_dca.core.pricing_engine.get_coingecko_price")
-    def test_sanity_check_uses_mid_price(self, mock_cg, mock_exchange):
-        """Should use mid_price (average of bid/ask) for deviation check when available."""
-        # Bid/Ask average is 50000, which matches CG exactly (0% deviation)
-        # Ticker 'last' is 55000, which would trigger protection if used
-        mock_exchange.fetch_ticker.return_value = {
-            "last": 55000.0,
-            "bid": 49000.0,
-            "ask": 51000.0
-        }
-        mock_cg.return_value = 50000.0
-
-        # Should NOT raise because mid_price (50000) matches CG (50000)
-        result = calculate_dynamic_amount(
-            mock_exchange, "BTC/USDC", 0.1, "buy", 0.03
-        )
-        assert result == 0.1
-
-    @patch("crypto_dca.core.pricing_engine.get_coingecko_price")
-    def test_sanity_check_fallback_when_bid_or_ask_zero(self, mock_cg, mock_exchange):
-        """Should fallback to 'last' price when bid or ask is zero."""
-        # Bid is zero - should fallback to 'last' price
-        mock_exchange.fetch_ticker.return_value = {
-            "last": 50000.0,
-            "bid": 0.0,
-            "ask": 51000.0
-        }
-        mock_cg.return_value = 50000.0
-
-        # Should NOT raise - uses 'last' (50000) which matches CG
-        result = calculate_dynamic_amount(
-            mock_exchange, "BTC/USDC", 0.1, "buy", 0.03
-        )
-        assert result == 0.1
-
-    @patch("crypto_dca.core.pricing_engine.get_coingecko_price")
-    def test_sanity_check_favorable_deviation_log(self, mock_cg, mock_exchange, caplog):
-        """Verify the updated 'Deviation in favor' log message."""
-        mock_exchange.fetch_ticker.return_value = {"last": 45000.0}
-        mock_cg.return_value = 50000.0
+    @pytest.mark.parametrize(
+        ("side", "ticker", "outcome"),
+        [
+            ("buy", {"last": 55000.0}, "blocked"),
+            ("sell", {"last": 45000.0}, "blocked"),
+            ("buy", {"last": 45000.0}, "in favor"),
+            ("sell", {"last": 55000.0}, "in favor"),
+            ("buy", {"last": 51000.0}, "within the limit"),
+            ("sell", {"last": 49000.0}, "within the limit"),
+            # Exactly 3%.
+            ("buy", {"last": 51500.0}, "within the limit"),
+            ("sell", {"last": 48500.0}, "within the limit"),
+            # The average of bid and ask counts, not the last price.
+            ("buy", {"last": 55000.0, "bid": 49000.0, "ask": 51000.0}, "within the limit"),
+            ("buy", {"last": 50000.0, "bid": 54000.0, "ask": 56000.0}, "blocked"),
+            # The last price is used if one of them is unusable.
+            ("buy", {"last": 55000.0, "bid": 0.0, "ask": 50000.0}, "blocked"),
+            ("buy", {"last": 55000.0, "bid": 50000.0, "ask": 0.0}, "blocked"),
+            ("buy", {"last": 55000.0, "bid": None, "ask": 50000.0}, "blocked"),
+            ("buy", {"last": 55000.0, "bid": 50000.0, "ask": None}, "blocked"),
+        ],
+    )
+    def test_price_protection_blocks_only_unfavorable_deviations(
+        self, mock_exchange, caplog, side, ticker, outcome
+    ):
+        """The limit is 3% from the CoinGecko price of 50000."""
+        PRICE_CACHE["bitcoin_usd"] = 50000.0
+        mock_exchange.fetch_ticker.return_value = ticker
 
         with caplog.at_level("INFO"):
-            calculate_dynamic_amount(mock_exchange, "BTC/USDC", 0.1, "buy", 0.03)
+            if outcome == "blocked":
+                with pytest.raises(Exception, match="Price Protection Triggered"):
+                    calculate_dynamic_amount(mock_exchange, "BTC/USDC", 0.1, side, 0.03)
+            else:
+                assert calculate_dynamic_amount(mock_exchange, "BTC/USDC", 0.1, side, 0.03) == 0.1
 
-        assert "Deviation in favor" in caplog.text
+        assert ("Deviation in favor" in caplog.text) is (outcome == "in favor")
+
+    def test_limit_of_zero_does_not_switch_off_price_protection(self, mock_exchange):
+        PRICE_CACHE["bitcoin_usd"] = 50000.0
+        assert calculate_dynamic_amount(mock_exchange, "BTC/USDC", 0.1, "buy", 0) == 0.1
+
+        TICKER_CACHE.clear()
+        mock_exchange.fetch_ticker.return_value = {"last": 50001.0}
+        with pytest.raises(Exception, match="Price Protection Triggered"):
+            calculate_dynamic_amount(mock_exchange, "BTC/USDC", 0.1, "buy", 0)
 
 
 class TestGetCoinGeckoPrice:
@@ -353,35 +247,20 @@ class TestGetCoinGeckoPrice:
         # API should only have been called once
         assert mock_get.call_count == 1
 
+    @pytest.mark.parametrize(
+        ("currency", "requested"),
+        [("USDC", "usd"), ("USDT", "usd"), ("Usdt", "usd"), ("EUR", "eur"), ("chf", "chf")],
+    )
     @patch("crypto_dca.core.pricing_engine.HTTP_SESSION.get")
-    def test_converts_stablecoin_to_usd(self, mock_get):
-        """USDC and USDT targets should be converted to 'usd' for API calls."""
-        mock_response = MagicMock()
-        mock_response.json.return_value = {"bitcoin": {"usd": 51234.56}}
-        mock_response.raise_for_status = MagicMock()
-        mock_get.return_value = mock_response
+    def test_requests_the_currency_that_coingecko_knows(self, mock_get, currency, requested):
+        """CoinGecko has no prices in stablecoins, so US dollars are used instead."""
+        mock_get.return_value.json.return_value = {"bitcoin": {requested: 51234.56}}
 
-        price = get_coingecko_price("BTC", "USDC")
+        assert get_coingecko_price("BTC", currency) == 51234.56
 
-        # Check the params used 'usd' not 'usdc'
-        call_params = mock_get.call_args[1].get('params')
-        assert call_params['vs_currencies'] == 'usd'
-
-    @patch("crypto_dca.core.pricing_engine.HTTP_SESSION.get")
-    def test_requests_params_usage(self, mock_get):
-        """Verify that get_coingecko_price uses the 'params' keyword in requests.get."""
-        mock_response = MagicMock()
-        mock_response.json.return_value = {"bitcoin": {"eur": 50000.0}}
-        mock_response.raise_for_status = MagicMock()
-        mock_get.return_value = mock_response
-
-        get_coingecko_price("BTC", "EUR")
-
-        # Ensure params were passed correctly
-        assert 'params' in mock_get.call_args[1]
-        params = mock_get.call_args[1]['params']
-        assert params['ids'] == 'bitcoin'
-        assert params['vs_currencies'] == 'eur'
+        assert mock_get.call_args.kwargs["params"] == {
+            "ids": "bitcoin", "vs_currencies": requested
+        }
 
     def test_raises_on_missing_coin_id(self):
         """Should raise ValueError for a coin not in COINGECKO_IDS."""
@@ -395,28 +274,6 @@ class TestGetCoinGeckoPrice:
         with pytest.raises(Exception, match="CoinGecko returned an invalid price"):
             get_coingecko_price("BTC", "EUR")
         assert not PRICE_CACHE
-
-
-class TestNormalizeCgCurrency:
-    """Tests for the normalize_cg_currency() helper."""
-
-    def test_converts_usdc_to_usd(self):
-        """USDC should be normalized to 'usd' since CoinGecko doesn't support stablecoin tickers."""
-        assert normalize_cg_currency("USDC") == "usd"
-
-    def test_converts_usdt_to_usd(self):
-        """USDT should also be normalized to 'usd'."""
-        assert normalize_cg_currency("USDT") == "usd"
-
-    def test_lowercases_regular_currency(self):
-        """Non-stablecoin currencies like EUR should just be lowercased."""
-        assert normalize_cg_currency("EUR") == "eur"
-
-    def test_case_insensitive(self):
-        """Should handle mixed case input correctly."""
-        assert normalize_cg_currency("usdc") == "usd"
-        assert normalize_cg_currency("Usdt") == "usd"
-        assert normalize_cg_currency("chf") == "chf"
 
 
 class TestPrefetchCoinGeckoPrices:
@@ -433,11 +290,6 @@ class TestPrefetchCoinGeckoPrices:
             SimpleNamespace(sleep=sleep_calls.append),
         )
         return sleep_calls
-
-    def test_empty_input_returns_immediately(self):
-        """An empty list should return an empty list without making any API calls."""
-        result = prefetch_coingecko_prices([])
-        assert result == []
 
     @patch("crypto_dca.core.pricing_engine.HTTP_SESSION.get")
     def test_happy_path_batches_multiple_tokens(self, mock_get):

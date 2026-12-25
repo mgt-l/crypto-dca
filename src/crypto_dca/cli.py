@@ -4,12 +4,7 @@ import argparse
 import importlib
 from typing import cast
 from crypto_dca import __version__
-from crypto_dca.core.execution import check_balances_and_confirm, execute_trades, ValidatedConfig
-
-
-def _runtime_value(value: ValidatedConfig | None) -> object:
-    """Keep the runtime validation branch for callers that monkeypatch the checker."""
-    return value
+from crypto_dca.core.execution import check_balances_and_confirm, execute_trades
 
 
 def select_strategy_file(directory: str) -> str | None:
@@ -80,15 +75,13 @@ def main():
 
     if config_path:
         try:
-            confirmed_trades = _runtime_value(check_balances_and_confirm(config_path))
+            confirmed_trades = check_balances_and_confirm(config_path)
         except ValueError as error:
             logging.error(f"\n[!] Invalid strategy configuration: {error}")
             raise SystemExit(1) from None
 
         if confirmed_trades is None:
             logging.info("\n[*] Trade execution aborted by user.")
-        elif not isinstance(confirmed_trades, ValidatedConfig):
-            logging.error("\n[!] Error: Invalid configuration object returned.")
         elif not confirmed_trades.trades:
             logging.info("\n[*] No valid trades to execute (all trades failed pre-checks).")
         else:
