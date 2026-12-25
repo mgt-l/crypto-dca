@@ -251,7 +251,7 @@ python -m basedpyright
 
 While the environment is active, `crypto-dca` runs the code from this repository. Run `deactivate` to leave it.
 
-The tests mock all exchange and CoinGecko requests. They need no API keys.
+The tests mock all exchange and CoinGecko requests. They need no API keys. The whole suite runs in four parallel processes, except on GitHub. Use `python -m pytest -n 0` to run it in one, for example to use a debugger.
 
 ## License
 

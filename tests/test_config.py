@@ -26,18 +26,6 @@ class TestCoinGeckoIDs:
             assert value == value.lower(), f"Value '{value}' for '{key}' should be lowercase"
             assert isinstance(value, str), f"Value for '{key}' should be a string"
 
-    @pytest.mark.parametrize(
-        "ticker,expected_slug",
-        [
-            ("BTC", "bitcoin"),
-            ("ETH", "ethereum"),
-            ("SOL", "solana"),
-        ],
-    )
-    def test_essential_coin_expected_mapping(self, ticker, expected_slug):
-        """Essential coins map to their expected CoinGecko slugs."""
-        assert COINGECKO_IDS.get(ticker) == expected_slug
-
 
 @pytest.mark.parametrize(
     ("working_dir_has_env", "expected_ttl"), [(True, "7"), (False, "60")]

@@ -218,6 +218,8 @@ def test_clear_post_only_rejection_is_retried_once(send, caplog, exchange_id, pl
     with caplog.at_level("INFO"):
         assert send(exchange_id, [rejection, placed], "mid_price") == 2
         assert "Success on fallback!" in caplog.text
+        warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
+        assert "[-] Mid-price order rejected. Initiating fallback..." in warnings
         caplog.clear()
         assert send(exchange_id, [rejection, rejection], "mid_price") == 2
 
@@ -345,6 +347,7 @@ def test_retry_uses_a_new_order_book(mock_exchange, caplog, side, is_available):
         "exchange": "binance", "symbol": "BTC/USDC", "type": "limit", "side": side,
         "amount": 0.01, "price": "mid_price", "params": {"postOnly": True},
     }
+    trade_sent = {key: value for key, value in trade.items() if key != "exchange"}
     with (
         patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])),
         caplog.at_level("WARNING"),
@@ -352,8 +355,11 @@ def test_retry_uses_a_new_order_book(mock_exchange, caplog, side, is_available):
         execute_trades(validated_config=ValidatedConfig(trades=[trade], use_sandbox=False))
 
     retry_price = 48990.0 if side == "buy" else 51010.0
-    sent = [call.kwargs["price"] for call in mock_exchange.create_order.call_args_list]
-    assert sent == ([50000.0, retry_price] if is_available else [50000.0])
+    # Only the price of the retry is different.
+    assert [call.kwargs for call in mock_exchange.create_order.call_args_list] == [
+        {**trade_sent, "price": price}
+        for price in ([50000.0, retry_price] if is_available else [50000.0])
+    ]
     assert mock_exchange.fetch_order_book.call_count == 2
     assert ("SKIPPED: Could not get the" in caplog.text) is not is_available
     # Later trades do not use the old order book either.
@@ -371,6 +377,9 @@ KRAKEN_CHECK_PASSED = '{"error":[],"result":{"descr":{"order":"buy 0.01 BTCUSDC 
         pytest.param("{}", False, id="empty-json"),
         pytest.param(HTML, False, id="html"),
         pytest.param('{"error":[],"result":{"descr":null}}', False, id="no-description"),
+        pytest.param(
+            '{"error":[],"result":{"descr":{"order":" "}}}', False, id="blank-description"
+        ),
     ],
 )
 def test_order_check_passes_only_if_kraken_describes_the_order(send, caplog, body, passed):
@@ -705,6 +714,54 @@ def test_invalid_price_does_not_pass_price_protection(
     assert sent == ["ETH/USDC"]
     assert "BTC/USDC" in caplog.text
     assert reason in caplog.text
+
+
+@pytest.mark.parametrize("path", ["cli", "execute_trades"])
+@pytest.mark.parametrize(
+    ("reply", "reason"),
+    [
+        pytest.param(
+            requests.exceptions.ReadTimeout("no reply"),
+            "Network timeout fetching BTC/USDC price from CoinGecko", id="timeout",
+        ),
+        pytest.param((429, '{"bitcoin": {"usd": 50000}}'), "429 Client Error", id="http-error"),
+        pytest.param(
+            (200, '{"bitcoin": {}}'), "CoinGecko did not return a 'usd' price for bitcoin",
+            id="no-price",
+        ),
+    ],
+)
+def test_protected_trade_is_skipped_without_a_coingecko_price(
+    mock_exchange, tmp_path, monkeypatch, caplog, path, reply, reason
+):
+    """Without a price to compare with, only the trade without price protection is sent."""
+    monkeypatch.setenv("COINGECKO_API_KEY", "test")  # no pause after requests
+    trade = "  - {exchange: binance, symbol: %s, type: limit, side: buy, amount: 0.01, price: 50000%s}\n"
+    (tmp_path / "plan.yaml").write_text(
+        "trades:\n" + trade % ("BTC/USDC", ", max_price_deviation: 0.03") + trade % ("ETH/USDC", "")
+    )
+    monkeypatch.setattr("sys.argv", ["crypto-dca", "--quiet", "--strategies-dir", str(tmp_path)])
+
+    with (
+        patch("crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])),
+        patch("crypto_dca.core.pricing_engine.HTTP_SESSION.get") as get,
+        patch("builtins.input", side_effect=["1", "y"]),
+        caplog.at_level("WARNING"),
+    ):
+        if isinstance(reply, Exception):
+            get.side_effect = reply
+        else:
+            get.return_value = _reply(*reply)
+        if path == "cli":
+            main()
+        else:
+            execute_trades(config_file=str(tmp_path / "plan.yaml"))
+
+    sent = [call.kwargs["symbol"] for call in mock_exchange.create_order.call_args_list]
+    assert sent == ["ETH/USDC"]
+    skipped = [message for message in caplog.messages if "SKIPPED: BTC/USDC on Binance" in message]
+    assert len(skipped) == 1
+    assert reason in skipped[0]
 
 
 @pytest.mark.parametrize("amount", ["100 USDC", "100 EUR"])

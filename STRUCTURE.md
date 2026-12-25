@@ -76,6 +76,7 @@ A local `strategies/` folder and `.env` are private and ignored by Git.
 ## Test Conventions
 
 - `conftest.py` disables `.env` loading before the package is imported and clears all shared caches before each test. Add any new cache to `clear_caches`.
+- `conftest.py` also runs the whole suite in parallel with `pytest-xdist` from the `dev` extra. Selected files, and all runs on GitHub, use one process. Tests must therefore not depend on their order or on shared files.
 - Use `mock_exchange` for a mocked client and `mock_env_vars` for fake keys.
 - Patch a name where it is used, such as `crypto_dca.core.execution.initialize_exchange`.
 - To test how exchange replies are interpreted, use a real CCXT client with a mocked session, as in `test_order_safety.py`.

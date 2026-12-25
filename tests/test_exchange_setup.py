@@ -1,146 +1,63 @@
 """Tests for core/exchange_setup.py — exchange initialization logic."""
 
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, call, patch
+
+import pytest
+
 from crypto_dca.core.exchange_setup import EXCHANGE_INSTANCES, initialize_exchange
 
 
 class TestInitializeExchange:
     """Tests for the initialize_exchange() function."""
 
+    @pytest.mark.parametrize("missing", ["API_KEY", "SECRET"])
     @patch("crypto_dca.core.exchange_setup.ccxt")
-    def test_returns_exchange_with_valid_credentials(self, mock_ccxt, mock_env_vars):
-        """Should return a configured exchange object when credentials are present."""
-        mock_ccxt.exchanges = ["binance"]
-        mock_exchange_class = MagicMock()
-        mock_exchange_instance = MagicMock()
-        mock_exchange_class.return_value = mock_exchange_instance
-        mock_ccxt.binance = mock_exchange_class
+    def test_incomplete_credentials_return_no_exchange(
+        self, mock_ccxt, mock_env_vars, monkeypatch, missing
+    ):
+        """Both the API key and the secret are required."""
+        monkeypatch.delenv(f"BINANCE_{missing}")
 
-        result = initialize_exchange("binance", use_sandbox=False)
+        exchange, messages = initialize_exchange("binance", use_sandbox=False)
 
-        assert result[0] is mock_exchange_instance
-        mock_exchange_class.assert_called_once()
+        assert exchange is None
+        assert "Missing Production credentials for Binance" in messages[0]
+        mock_ccxt.binance.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("use_sandbox", "api_key", "secret", "message"),
+        [
+            (
+                True, "fake-testnet-api-key", "fake-testnet-secret",
+                "[*] Binance initialized in Testnet mode.",
+            ),
+            (
+                False, "fake-api-key", "fake-secret",
+                "[!] Binance initialized in Production mode.",
+            ),
+        ],
+    )
     @patch("crypto_dca.core.exchange_setup.ccxt")
-    def test_returns_none_when_credentials_missing(self, mock_ccxt):
-        """Should return None when API key or secret is not set."""
-        mock_ccxt.exchanges = ["fakeexchange"]
-        mock_exchange_class = MagicMock()
-        mock_ccxt.fakeexchange = mock_exchange_class
+    def test_mode_selects_the_credentials(
+        self, mock_ccxt, mock_env_vars, use_sandbox, api_key, secret, message
+    ):
+        """Each mode uses its own keys, and only sandbox plans enable sandbox mode."""
+        exchange, messages = initialize_exchange("binance", use_sandbox=use_sandbox)
 
-        # No env vars set for 'fakeexchange'
-        with patch.dict("os.environ", {}, clear=True):
-            result = initialize_exchange("fakeexchange", use_sandbox=False)
-
-        assert result[0] is None
-
-    @patch("crypto_dca.core.exchange_setup.ccxt")
-    def test_sandbox_mode_enabled(self, mock_ccxt, mock_env_vars):
-        """Should call set_sandbox_mode(True) when use_sandbox=True."""
-        mock_ccxt.exchanges = ["binance"]
-        mock_exchange_class = MagicMock()
-        mock_exchange_instance = MagicMock()
-        mock_exchange_class.return_value = mock_exchange_instance
-        mock_ccxt.binance = mock_exchange_class
-
-        result = initialize_exchange("binance", use_sandbox=True)
-
-        mock_exchange_instance.set_sandbox_mode.assert_called_once_with(True)
-
-    @patch("crypto_dca.core.exchange_setup.ccxt")
-    def test_sandbox_mode_not_enabled_in_production(self, mock_ccxt, mock_env_vars):
-        """Should NOT call set_sandbox_mode when use_sandbox=False."""
-        mock_ccxt.exchanges = ["binance"]
-        mock_exchange_class = MagicMock()
-        mock_exchange_instance = MagicMock()
-        mock_exchange_class.return_value = mock_exchange_instance
-        mock_ccxt.binance = mock_exchange_class
-
-        result = initialize_exchange("binance", use_sandbox=False)
-
-        mock_exchange_instance.set_sandbox_mode.assert_not_called()
-
-    @patch("crypto_dca.core.exchange_setup.ccxt")
-    @patch("crypto_dca.core.exchange_setup.os.getenv")
-    def test_uses_testnet_prefix_in_sandbox_mode(self, mock_getenv, mock_ccxt):
-        """Should look for BINANCE_TESTNET_API_KEY when use_sandbox=True."""
-        mock_ccxt.exchanges = ["binance"]
-        mock_exchange_class = MagicMock()
-        mock_exchange_instance = MagicMock()
-        mock_exchange_class.return_value = mock_exchange_instance
-        mock_ccxt.binance = mock_exchange_class
-
-        # Return credentials for the testnet prefix
-        def getenv_side_effect(key, default=None):
-            env = {
-                "BINANCE_TESTNET_API_KEY": "test-key",
-                "BINANCE_TESTNET_SECRET": "test-secret",
-                "BINANCE_API_KEY": "prod-key",
-                "BINANCE_SECRET": "prod-secret",
-            }
-            return env.get(key, default)
-
-        mock_getenv.side_effect = getenv_side_effect
-
-        result = initialize_exchange("binance", use_sandbox=True)
-
-        assert result[0] is mock_exchange_instance
-        mock_exchange_class.assert_called_once_with(
-            {
-                "apiKey": "test-key",
-                "secret": "test-secret",
-                "enableRateLimit": True,
-            }
+        assert exchange is mock_ccxt.binance.return_value
+        mock_ccxt.binance.assert_called_once_with(
+            {"apiKey": api_key, "secret": secret, "enableRateLimit": True}
         )
-        mock_exchange_instance.set_sandbox_mode.assert_called_once_with(True)
-        # Verify it asked for TESTNET keys
-        mock_getenv.assert_any_call("BINANCE_TESTNET_API_KEY")
-        mock_getenv.assert_any_call("BINANCE_TESTNET_SECRET")
+        assert exchange.set_sandbox_mode.call_args_list == ([call(True)] if use_sandbox else [])
+        assert messages == [message]
 
-    @patch("crypto_dca.core.exchange_setup.ccxt")
-    @patch("crypto_dca.core.exchange_setup.os.getenv")
-    def test_uses_production_prefix_without_sandbox(self, mock_getenv, mock_ccxt):
-        """Should look for BINANCE_API_KEY when use_sandbox=False."""
-        mock_ccxt.exchanges = ["binance"]
-        mock_exchange_class = MagicMock()
-        mock_exchange_instance = MagicMock()
-        mock_exchange_class.return_value = mock_exchange_instance
-        mock_ccxt.binance = mock_exchange_class
+    def test_unsupported_exchange_is_refused_despite_credentials(self, monkeypatch):
+        monkeypatch.setenv("BINANSE_API_KEY", "fake-key")
+        monkeypatch.setenv("BINANSE_SECRET", "fake-secret")
 
-        def getenv_side_effect(key, default=None):
-            env = {
-                "BINANCE_API_KEY": "prod-key",
-                "BINANCE_SECRET": "prod-secret",
-                "BINANCE_TESTNET_API_KEY": "test-key",
-                "BINANCE_TESTNET_SECRET": "test-secret",
-            }
-            return env.get(key, default)
-
-        mock_getenv.side_effect = getenv_side_effect
-
-        result = initialize_exchange("binance", use_sandbox=False)
-
-        assert result[0] is mock_exchange_instance
-        mock_exchange_class.assert_called_once_with(
-            {
-                "apiKey": "prod-key",
-                "secret": "prod-secret",
-                "enableRateLimit": True,
-            }
+        assert initialize_exchange("binanse", use_sandbox=False) == (
+            None, ["[-] Error: 'Binanse' is not a supported exchange in CCXT."]
         )
-        mock_exchange_instance.set_sandbox_mode.assert_not_called()
-        mock_getenv.assert_any_call("BINANCE_API_KEY")
-        mock_getenv.assert_any_call("BINANCE_SECRET")
-
-    @patch("crypto_dca.core.exchange_setup.ccxt")
-    def test_returns_none_for_invalid_exchange_id(self, mock_ccxt):
-        """Should return None if the exchange ID is not in ccxt.exchanges."""
-        # ccxt.exchanges is a list of supported exchange IDs
-        mock_ccxt.exchanges = ["binance", "kraken"]
-
-        result = initialize_exchange("invalid_exchange", use_sandbox=False)
-
-        assert result[0] is None
 
     @patch("crypto_dca.core.exchange_setup.ccxt")
     @patch("crypto_dca.core.exchange_setup.os.getenv")

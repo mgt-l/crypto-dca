@@ -147,6 +147,8 @@ def test_unvalidated_kraken_trade_is_skipped(clients, run, caplog, params):
         ("symbol", "BTC/USDC/X", "Invalid symbol format 'BTC/USDC/X'"),
         ("symbol", "123", "Invalid symbol format '123'"),
         ("symbol", "", "Invalid symbol format 'None'"),
+        ("symbol", "/USDC", "Invalid symbol format '/USDC'"),
+        ("symbol", "BTC/", "Invalid symbol format 'BTC/'"),
         ("symbol", "FAKECOIN/USDC", "'FAKECOIN' not found in CoinGecko mapping"),
         ("exchange", "", "Invalid or unsupported exchange ID ''"),
         ("exchange", "123", "Invalid or unsupported exchange ID '123'"),
@@ -324,8 +326,11 @@ def test_check_is_not_reported_as_an_order_and_leaves_the_trade_unchanged(
 
 def test_kraken_production_client_needs_explicit_validate_only(clients):
     """A plain sandbox request never returns the validate-only production client."""
-    client, _ = initialize_exchange("kraken", use_sandbox=True, validate_only=True)
+    client, messages = initialize_exchange("kraken", use_sandbox=True, validate_only=True)
     assert client is clients["kraken"]
+    assert messages == [
+        "[*] Kraken has no testnet. Using production keys to check orders without placing them."
+    ]
 
     assert initialize_exchange("kraken", use_sandbox=True)[0] is None
     with pytest.raises(ValueError, match="validate_only"):
