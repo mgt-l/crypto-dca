@@ -1,0 +1,27 @@
+# Opens pull requests for new versions of GitHub Actions and Python dependencies.
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # Gives time for a broken or compromised release to be noticed.
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    # Keeps minimum versions such as ccxt>=4.0.0, so that users are not forced to upgrade.
+    # Only requirements that exclude the new version, such as exact pins, are changed.
+    versioning-strategy: increase-if-necessary
+    groups:
+      python:
+        patterns: ["*"]

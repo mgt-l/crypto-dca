@@ -22,6 +22,7 @@ src/crypto_dca/
     └── types.py           shared types and CCXT protocols
 tests/                   pytest suite, fixtures in conftest.py
 examples/                sandbox strategies, checked by tests/test_examples.py
+.github/dependabot.yml   weekly updates of GitHub Actions and Python dependencies
 .github/workflows/       tests.yml (tests and type check), publish.yml (PyPI)
 .opencode/skills/        agent skills, including the release procedure
 pyproject.toml           package metadata, dependencies, tool settings
