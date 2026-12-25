@@ -162,6 +162,29 @@ class TestMain:
         mock_initialize_exchange.assert_not_called()
         mock_execute_trades.assert_not_called()
 
+    @pytest.mark.parametrize("answer", ["", "yes"])
+    def test_enter_and_yes_place_the_orders(
+        self, mock_exchange, tmp_path, monkeypatch, caplog, answer
+    ):
+        """The prompt offers Enter; the other tests answer with y."""
+        (tmp_path / "plan.yaml").write_text(
+            "trades:\n  - {exchange: binance, symbol: BTC/USDC, type: limit, amount: 0.001, "
+            + "price: 50000, side: buy}\n"
+        )
+        monkeypatch.setattr("sys.argv", ["crypto-dca", "--strategies-dir", str(tmp_path)])
+
+        with (
+            patch(
+                "crypto_dca.core.execution.initialize_exchange", return_value=(mock_exchange, [])
+            ),
+            patch("builtins.input", side_effect=["1", answer]),
+            caplog.at_level("INFO"),
+        ):
+            main()
+
+        mock_exchange.create_order.assert_called_once()
+        assert "[+] Success! Order ID: test-order-123" in caplog.messages
+
     @pytest.mark.parametrize(
         ("side", "answer", "message"),
         [
@@ -173,7 +196,7 @@ class TestMain:
     def test_ends_normally_without_orders(
         self, mock_exchange, tmp_path, monkeypatch, caplog, side, answer, message
     ):
-        """Only a clear yes places orders."""
+        """Any answer other than Enter, y or yes places no orders."""
         (tmp_path / "plan.yaml").write_text(
             "trades:\n  - {exchange: binance, symbol: BTC/USDC, type: limit, amount: 0.001, "
             + f"price: 50000, side: {side}}}\n"

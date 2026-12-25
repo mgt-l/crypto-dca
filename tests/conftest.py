@@ -19,7 +19,7 @@ LOCAL_WORKERS = 4
 def pytest_cmdline_main(config):
     """Run the whole suite in parallel, unless on CI or without pytest-xdist.
 
-    Selected files or tests run serially, because starting the workers would take longer.
+    Files or tests given as arguments run serially, because starting the workers would take longer.
     """
     if (
         config.pluginmanager.hasplugin("xdist")
@@ -28,6 +28,7 @@ def pytest_cmdline_main(config):
         and config.args_source is pytest.Config.ArgsSource.TESTPATHS
         and config.option.numprocesses is None
         and not config.option.usepdb
+        and not config.option.trace
     ):
         config.option.numprocesses = LOCAL_WORKERS
 

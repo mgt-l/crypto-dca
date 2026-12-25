@@ -10,6 +10,7 @@ from crypto_dca.core.pricing_engine import (
     get_coingecko_price,
     prefetch_coingecko_prices,
     PRICE_CACHE,
+    TICKER_CACHE,
 )
 
 
@@ -180,10 +181,14 @@ class TestCalculateDynamicAmount:
 
         assert ("Deviation in favor" in caplog.text) is (outcome == "in favor")
 
-    def test_price_protection_accepts_a_limit_of_zero(self, mock_exchange):
+    def test_limit_of_zero_does_not_switch_off_price_protection(self, mock_exchange):
         PRICE_CACHE["bitcoin_usd"] = 50000.0
-
         assert calculate_dynamic_amount(mock_exchange, "BTC/USDC", 0.1, "buy", 0) == 0.1
+
+        TICKER_CACHE.clear()
+        mock_exchange.fetch_ticker.return_value = {"last": 50001.0}
+        with pytest.raises(Exception, match="Price Protection Triggered"):
+            calculate_dynamic_amount(mock_exchange, "BTC/USDC", 0.1, "buy", 0)
 
 
 class TestGetCoinGeckoPrice:

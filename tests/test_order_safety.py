@@ -205,19 +205,19 @@ def test_unclear_reply_to_the_retry_is_uncertain(send, caplog, exchange_id, repl
 
 
 @pytest.mark.parametrize(
-    ("exchange_id", "placed"),
+    ("exchange_id", "placed", "order_id"),
     [
-        ("kraken", KRAKEN_PLACED),
-        ("binance", BINANCE_PLACED),
-        ("bybit", BYBIT_PLACED),
-        ("coinbase", COINBASE_PLACED),
+        ("kraken", KRAKEN_PLACED, "ORDER-1"),
+        ("binance", BINANCE_PLACED, "1"),
+        ("bybit", BYBIT_PLACED, "ORDER-1"),
+        ("coinbase", COINBASE_PLACED, "ORDER-1"),
     ],
 )
-def test_clear_post_only_rejection_is_retried_once(send, caplog, exchange_id, placed):
+def test_clear_post_only_rejection_is_retried_once(send, caplog, exchange_id, placed, order_id):
     rejection = POST_ONLY[exchange_id]
     with caplog.at_level("INFO"):
         assert send(exchange_id, [rejection, placed], "mid_price") == 2
-        assert "Success on fallback!" in caplog.text
+        assert f"[+] Success on fallback! Order ID: {order_id}" in caplog.messages
         warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
         assert "[-] Mid-price order rejected. Initiating fallback..." in warnings
         caplog.clear()
