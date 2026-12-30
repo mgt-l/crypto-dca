@@ -16,6 +16,9 @@ Prepare the release up to the draft, then stop: only a maintainer publishes it.
   these unless the user already approved it: commit, push, pull request, merge,
   and draft release.
 - Merge all intended changes to `main` first.
+- Check the date and result of the last weekly dependency check with
+  `gh run list --workflow dependencies.yml --limit 1`. GitHub stops the schedule
+  after 60 days without repository activity.
 - Choose the version from the changes since the last release:
   - **Patch:** fixes only.
   - **Minor:** new or changed behavior that works with existing strategy files.
@@ -65,7 +68,7 @@ One or two sentences on what this release changes for users.
 
 ## Update
 
-`python -m pip install --upgrade crypto-dca` or `uv tool upgrade crypto-dca`
+`python -m pip install --upgrade --upgrade-strategy eager crypto-dca` or `uv tool upgrade crypto-dca`
 ```
 
 - Write for people who use the tool. Leave changes that only affect

@@ -34,7 +34,21 @@ Or with [uv](https://docs.astral.sh/uv/), which makes the `crypto-dca` command a
 uv tool install --python 3.14 crypto-dca
 ```
 
-To update, run `python -m pip install --upgrade crypto-dca` or `uv tool upgrade crypto-dca`.
+### Updating
+
+With pip:
+
+```bash
+python -m pip install --upgrade --upgrade-strategy eager crypto-dca
+```
+
+Without `--upgrade-strategy eager`, pip keeps older versions of CCXT and other packages as long as they are allowed, even if newer ones fix bugs or vulnerabilities. The option also updates packages that your other projects in the same environment use, so a separate virtual environment is best.
+
+With uv, which updates all packages of the tool:
+
+```bash
+uv tool upgrade crypto-dca
+```
 
 ## Quick start
 

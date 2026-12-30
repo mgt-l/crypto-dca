@@ -134,9 +134,9 @@ class _StrategyLoader(yaml.SafeLoader):
     """Refuse duplicate keys, of which PyYAML would silently use the last one."""
 
     @override
-    def compose_mapping_node(self, anchor: object) -> yaml.MappingNode:
+    def compose_mapping_node(self, anchor: str | None) -> yaml.MappingNode:
         # Checked here, because a merge key (<<) is resolved later and may repeat a key.
-        node = super().compose_mapping_node(cast(dict[object, yaml.Node], anchor))
+        node = super().compose_mapping_node(anchor)
         seen: set[str] = set()
         for key, _ in cast(list[tuple[yaml.Node, yaml.Node]], node.value):
             if not isinstance(key, yaml.ScalarNode):

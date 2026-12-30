@@ -1,0 +1,52 @@
+# Checks every week that new releases of the dependencies work and have no known vulnerabilities.
+# Separate from tests.yml, because GitHub disables scheduled workflows after 60 days without
+# activity in the repository, and the pull request tests must keep running.
+name: Dependencies
+
+on:
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests
+    uses: ./.github/workflows/tests.yml
+
+  # "Lowest" applies to direct dependencies only. Indirect ones are the newest that fit.
+  # If a lowest version is vulnerable, raise its minimum in pyproject.toml. CCXT requires exact
+  # versions of some packages: if one of them is vulnerable, this job fails until CCXT releases a
+  # fix and the ccxt minimum is raised. Do not ignore the finding, so that it stays visible.
+  # Not checked: code that CCXT bundles in ccxt/static_dependencies, and packages that are only
+  # installed on Windows, such as winloop.
+  audit:
+    name: Audit ${{ matrix.versions }} versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        versions: [newest, lowest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13" # CCXT installs coincurve only below 3.14.
+      - if: matrix.versions == 'newest'
+        run: python -m pip install -e .
+      - if: matrix.versions == 'lowest'
+        run: |
+          python .github/lowest_versions.py > "$RUNNER_TEMP/lowest.txt"
+          python -m pip install -r "$RUNNER_TEMP/lowest.txt" -e .
+      - name: Audit installed packages
+        run: |
+          python -m pip freeze --exclude-editable > "$RUNNER_TEMP/installed.txt"
+          cat "$RUNNER_TEMP/installed.txt"
+          # pip-audit also passes if the list is empty.
+          grep -q "^ccxt==" "$RUNNER_TEMP/installed.txt" || { echo "::error::CCXT is not installed."; exit 1; }
+          pipx run pip-audit --strict --no-deps --disable-pip -r "$RUNNER_TEMP/installed.txt"

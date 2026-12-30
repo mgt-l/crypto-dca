@@ -19,7 +19,7 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
-    # Keeps minimum versions such as ccxt>=4.0.0, so that users are not forced to upgrade.
+    # Keeps the minimum versions, so that users are not forced to upgrade.
     # Only requirements that exclude the new version, such as exact pins, are changed.
     versioning-strategy: increase-if-necessary
     groups:
