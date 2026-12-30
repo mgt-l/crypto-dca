@@ -23,10 +23,10 @@ classifiers = [
     "Topic :: Office/Business :: Financial :: Investment",
 ]
 dependencies = [
-    "ccxt>=4.0.0",
-    "pyyaml>=6.0",
-    "python-dotenv>=1.2.0",
-    "requests>=2.31.0",
+    "ccxt>=4.5.98",
+    "pyyaml>=6.0.3",
+    "python-dotenv>=1.2.2",
+    "requests>=2.33.0",
     "cachetools>=5.0.0",
 ]
 
@@ -48,7 +48,7 @@ test = ["pytest"]
 dev = [
     "basedpyright==1.40.2",
     "pytest-xdist",
-    "types-PyYAML",
+    "types-PyYAML>=6.0.12.20261229",
     "types-cachetools",
     "types-requests",
 ]

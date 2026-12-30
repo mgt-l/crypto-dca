@@ -23,9 +23,12 @@ src/crypto_dca/
 tests/                   pytest suite, fixtures in conftest.py
 examples/                sandbox strategies, checked by tests/test_examples.py
 .github/dependabot.yml   weekly updates of GitHub Actions and Python dependencies
-.github/workflows/       tests.yml (tests and type check), publish.yml (PyPI)
+.github/lowest_versions.py  prints the minimum versions from pyproject.toml for the workflows
+.github/workflows/       tests.yml (tests and type check), dependencies.yml (weekly tests and
+                         vulnerability check), publish.yml (PyPI)
 .opencode/skills/        agent skills, including the release procedure
 pyproject.toml           package metadata, dependencies, tool settings
+SECURITY.md              supported versions and how to report a vulnerability
 ```
 
 A local `strategies/` folder and `.env` are private and ignored by Git.
