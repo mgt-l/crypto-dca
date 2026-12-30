@@ -7,7 +7,6 @@ on:
   schedule:
     - cron: "41 6 * * 1"
   workflow_dispatch:
-  pull_request: # temporary, removed before the merge
 
 permissions:
   contents: read
