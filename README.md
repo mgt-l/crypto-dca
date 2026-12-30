@@ -181,6 +181,8 @@ Before asking for confirmation, the tool compares your free balances with what t
 
 If the exchange does not report a usable fee, 1% is added instead of both. After a network error, the exchange is not asked for further fees in the same check. The check never changes the size of an order.
 
+If a balance is too low, the tool shows a warning, and you decide whether to continue. If the tool notices that an exchange's balance is unreadable or incomplete, it skips all trades on that exchange. The tool requires CCXT 4.5.98 or later, which reads all pages of Coinbase accounts.
+
 ### Several API keys
 
 By default, all strategy files use the same keys for an exchange. To use others, for example for a sub-account, choose a name and add its keys to `.env`:

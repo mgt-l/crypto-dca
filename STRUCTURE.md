@@ -14,7 +14,7 @@ src/crypto_dca/
     ├── execution.py       strategy parsing, funding check, order placement
     ├── exchange_setup.py  CCXT clients, credentials, sandbox and validate-only rules
     ├── pricing_engine.py  tickers, order books, CoinGecko, amounts, price protection
-    ├── balances.py        free balances, including Coinbase paging
+    ├── balances.py        free balances and checks of the replies
     ├── fees.py            fee and price buffer for buy orders
     ├── validation.py      checks of single trades
     ├── debug.py           request times for --verbose
@@ -68,8 +68,9 @@ A local `strategies/` folder and `.env` are private and ignored by Git.
 | `test_config.py`, `test_config_ttl.py` | Built-in IDs, `.env` discovery, cache lifetimes |
 | `test_coingecko_ids.py` | Custom CoinGecko IDs in strategies |
 | `test_credentials.py` | API keys chosen in the strategy file |
+| `test_balances.py` | Balance reads: Coinbase pages, unreadable and incomplete replies |
 | `test_exchange_setup.py` | Credentials, sandbox mode, client cache |
-| `test_execution.py` | Parsing, CoinGecko requests, funding check, Coinbase balances, execution |
+| `test_execution.py` | Parsing, CoinGecko requests, funding check, execution |
 | `test_order_safety.py` | Unclear replies, order check replies, the post-only retry, market order sizes, invalid values |
 | `test_sandbox_mode.py` | Sandbox and live separation, Kraken order checks |
 | `test_pricing_engine.py`, `test_fees.py` | Prices, amounts, CoinGecko, fee buffer |
@@ -82,4 +83,4 @@ A local `strategies/` folder and `.env` are private and ignored by Git.
 - `conftest.py` also runs the whole suite in parallel with `pytest-xdist` from the `dev` extra. Selected files, and all runs on GitHub, use one process. Tests must therefore not depend on their order or on shared files.
 - Use `mock_exchange` for a mocked client and `mock_env_vars` for fake keys.
 - Patch a name where it is used, such as `crypto_dca.core.execution.initialize_exchange`.
-- To test how exchange replies are interpreted, use a real CCXT client with a mocked session, as in `test_order_safety.py`.
+- To test how exchange replies are interpreted, use a real CCXT client with a mocked session, as in `test_order_safety.py` and `test_balances.py`.

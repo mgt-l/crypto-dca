@@ -1,4 +1,5 @@
 import logging
+import math
 import re
 import reprlib
 import yaml
@@ -552,7 +553,10 @@ def _compare_balance(exchange: Exchange, coins: Mapping[str, Number]) -> tuple[l
     lines: list[str] = []
     is_low = False
     for coin, needed in coins.items():
-        available = cast(Number, free_balances.get(coin, 0.0))
+        # Some exchanges list only the coins that the account has.
+        available = free_balances.get(coin, 0.0)
+        if not isinstance(available, (int, float)) or not math.isfinite(available):
+            raise ValueError(f"The free {coin} balance is not a valid number.")
         status = "✅  OK" if available >= needed else "❌ INSUFFICIENT"
         is_low = is_low or available < needed
         lines.append(f"  {coin}: Needed ~{needed:.4f} | Available: {available:.4f} | {status}")
@@ -580,7 +584,7 @@ def _check_balances(
             except Exception as e:
                 unreadable.add(exch_id)
                 logger.warning(
-                    f"  [-] SKIPPED: All trades on {name}. Failed to fetch balance for {name}: {error_text(e)}"
+                    f"  [-] SKIPPED: All trades on {name}. Failed to fetch balance for {name}: {_short_error_text(e)}"
                 )
                 continue
             is_any_low = is_any_low or is_low
