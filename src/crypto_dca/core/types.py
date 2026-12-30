@@ -17,6 +17,9 @@ class Exchange(Protocol):
     markets: Mapping[str, object]
     options: Mapping[str, object]
     isSandboxModeEnabled: bool
+    on_rest_response: Callable[..., str]
+
+    def parse_json(self, http_response: str) -> object: ...
 
     def fetch_ticker(self, symbol: str) -> Ticker: ...
 

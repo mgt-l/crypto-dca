@@ -9,7 +9,7 @@ cli.py                      prompts, logging setup, exit codes
 └── core/execution.py       parsing, funding check, order placement
     ├── exchange_setup.py   CCXT clients, credentials, sandbox mode
     ├── pricing_engine.py   prices, amounts, price protection, price caches
-    ├── balances.py         free balances for the funding check
+    ├── balances.py         free balances for the funding check, checks of the replies
     ├── fees.py             fee and price buffer for the funding check
     └── validation.py       checks of single trades
 Shared: config.py (settings), core/errors.py (safe messages), core/debug.py (request
@@ -34,9 +34,22 @@ Imports point downward. Nothing in `core/` imports `cli.py`.
 1. `parse_strategy_file` reads the YAML and returns the sandbox flag, trades, CoinGecko mapping and credentials names.
 2. `_drop_unvalidated_trades` and `_drop_invalid_trades` remove unacceptable trades with a warning. The latter also turns a `price` in quotes into a number, and puts the exchange and side in lower case.
 3. `_prefetch_coingecko` requests all needed CoinGecko prices at once, because each request without an API key is followed by a pause. Exchange prices are fetched when a trade needs them, and cached.
-4. `_calculate_requirements` calculates each amount and adds up the needs per exchange and coin. `_check_balances` compares them with free balances. If a balance is unreadable, all trades of that exchange are dropped. A low balance only warns.
+4. `_calculate_requirements` calculates each amount and adds up the needs per exchange and coin. `_check_balances` compares them with free balances. If a balance is unreadable or incomplete, all trades of that exchange are dropped. A low balance only warns.
 5. `check_balances_and_confirm`, which runs steps 1 to 5, shows the warnings. The user confirms, aborts or reloads. Reloading starts again at step 1. `interactive=False` skips the prompt.
 6. `execute_trades` repeats steps 2 and 3, recalculates amounts and limit prices, and sends the orders one at a time in file order. `_execute_trade` handles one trade and sends its order through `_create_order`.
+
+## Balance Reads
+
+`fetch_free_balances` makes one CCXT balance call per exchange. CCXT reads all pages of Coinbase accounts, but only from the v3 endpoint, which is therefore selected with a param. CCXT reads a blank, HTML or cut-off reply as an empty balance, which would look like missing funds. During the call, `_checked_replies` therefore refuses replies that are not a JSON object or list on every exchange, and stops after 10 replies, because CCXT has no page limit. A result that still says `has_next` is refused too. `_compare_balance` refuses a needed balance that is not a finite number.
+
+The client's reply hook is replaced during the call, so another thread must not use the same client meanwhile. The funding check reads each client once and finishes before any order is sent.
+
+Errors in valid JSON are not detected, because the check only looks for JSON and remaining pages:
+
+- **Any exchange:** a reply without the expected fields, such as `{}`, counts as no funds.
+- **Coinbase:** an account repeated on two pages is counted twice, and a page without a valid `has_next` counts as the last one. CCXT leaves out accounts without a known `type`, an `available_balance` or a `hold` field.
+
+A negative balance counts as a low balance. A wrong balance can cause a wrong warning or hide one, but it never changes the size of an order.
 
 ## Strategy Validation
 
