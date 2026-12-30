@@ -46,7 +46,7 @@ testpaths = ["tests"]
 [project.optional-dependencies]
 test = ["pytest"]
 dev = [
-    "basedpyright==1.40.2",
+    "basedpyright==1.40.3",
     "pytest-xdist",
     "types-PyYAML>=6.0.12.20261229",
     "types-cachetools",
