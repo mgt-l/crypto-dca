@@ -1,5 +1,9 @@
 # crypto-dca
 
+[![Tests](https://github.com/mgt-l/crypto-dca/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/mgt-l/crypto-dca/actions/workflows/tests.yml)
+[![PyPI](https://img.shields.io/pypi/v/crypto-dca)](https://pypi.org/project/crypto-dca/)
+[![Python](https://img.shields.io/pypi/pyversions/crypto-dca)](https://pypi.org/project/crypto-dca/)
+
 `crypto-dca` is a Python package and command-line tool for dollar-cost averaging (DCA) on cryptocurrency exchanges supported by [CCXT](https://github.com/ccxt/ccxt). You describe your trades in YAML files. The tool checks prices and balances, asks for confirmation, and then places the orders.
 
 - **Dynamic sizing:** spend an amount such as `"100 EUR"`, and the tool calculates the coin amount from live prices.
@@ -278,6 +282,8 @@ python -m basedpyright
 While the environment is active, `crypto-dca` runs the code from this repository. Run `deactivate` to leave it.
 
 The tests mock all exchange and CoinGecko requests. They need no API keys. The whole suite runs in four parallel processes, except on GitHub. Use `python -m pytest -n 0` to run it in one, for example to use a debugger.
+
+To report a problem or propose a change, see [CONTRIBUTING.md](https://github.com/mgt-l/crypto-dca/blob/main/CONTRIBUTING.md).
 
 ## License
 

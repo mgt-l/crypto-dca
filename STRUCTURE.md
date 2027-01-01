@@ -28,6 +28,7 @@ examples/                sandbox strategies, checked by tests/test_examples.py
                          vulnerability check), publish.yml (PyPI)
 .opencode/skills/        agent skills, including the release procedure
 pyproject.toml           package metadata, dependencies, tool settings
+CONTRIBUTING.md          how to report problems and propose changes
 SECURITY.md              supported versions and how to report a vulnerability
 ```
 

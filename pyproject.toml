@@ -33,6 +33,7 @@ dependencies = [
 [project.urls]
 Repository = "https://github.com/mgt-l/crypto-dca"
 Issues = "https://github.com/mgt-l/crypto-dca/issues"
+Changelog = "https://github.com/mgt-l/crypto-dca/releases"
 
 [project.scripts]
 crypto-dca = "crypto_dca.cli:main"
