@@ -163,6 +163,25 @@ def test_invalid_setting_stops_the_file(requests, tmp_path, monkeypatch, caplog,
     assert requests == []
 
 
+def test_misspelled_exchange_field_stops_the_file(requests, tmp_path, monkeypatch, caplog):
+    """If the user removed the credentials and then fixed the trade, it would use the default keys."""
+    misspelled = (TRADE % ("kraken", "{}")).replace("exchange:", "exchnge:")
+    (tmp_path / "plan.yaml").write_text(
+        "config: {use_sandbox: false, credentials: {kraken: kraken_dca}}\ntrades:\n"
+        + misspelled + TRADE % ("binance", "{}")
+    )
+    monkeypatch.setattr("sys.argv", ["crypto-dca", "--quiet", "--strategies-dir", str(tmp_path)])
+
+    with patch("builtins.input", side_effect=["1"]), pytest.raises(SystemExit) as stop:
+        main()
+
+    assert stop.value.code == 1
+    assert "no trade uses the exchange 'kraken'" in caplog.text
+    assert "the 'exchange' field in the trades" in caplog.text
+    assert "only if no trade should use these keys" in caplog.text
+    assert requests == []
+
+
 @pytest.mark.parametrize(
     "trade", [(TRADE % ("binance", "{}")).replace("}\n", ", credentials: x}\n"),
               TRADE % ("binance", "{credentials: x}")], ids=["trade", "params"],
