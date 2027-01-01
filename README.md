@@ -283,6 +283,8 @@ While the environment is active, `crypto-dca` runs the code from this repository
 
 The tests mock all exchange and CoinGecko requests. They need no API keys. The whole suite runs in four parallel processes, except on GitHub. Use `python -m pytest -n 0` to run it in one, for example to use a debugger.
 
+To report a problem or propose a change, see [CONTRIBUTING.md](https://github.com/mgt-l/crypto-dca/blob/main/CONTRIBUTING.md).
+
 ## License
 
 Licensed under the Apache License, Version 2.0. See `LICENSE` and `NOTICE`. The software is provided without warranty of any kind.
