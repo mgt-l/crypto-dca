@@ -630,8 +630,8 @@ def check_balances_and_confirm(config_file: str, *, interactive: bool = True) ->
 
         # Clients for this check; initialize_exchange() also reuses them between checks.
         exchanges: dict[str, Exchange | None] = {}
-        trades = _drop_invalid_trades(
-            _drop_unvalidated_trades(file_trades, use_sandbox), coingecko_ids
+        trades = _drop_unvalidated_trades(
+            _drop_invalid_trades(file_trades, coingecko_ids), use_sandbox
         )
         _prefetch_coingecko(trades, coingecko_ids)
         trades, requirements = _calculate_requirements(
@@ -788,7 +788,7 @@ def execute_trades(
     else:
         raise ValueError("Either config_file or validated_config must be provided.")
 
-    trades = _drop_invalid_trades(_drop_unvalidated_trades(trades, use_sandbox), coingecko_ids)
+    trades = _drop_unvalidated_trades(_drop_invalid_trades(trades, coingecko_ids), use_sandbox)
 
     # Request-scope cache; shares global TTLCache via initialize_exchange()
     exchanges: dict[str, Exchange | None] = {}

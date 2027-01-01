@@ -126,7 +126,7 @@ def test_mixed_file_trades_on_testnet_and_checks_on_kraken(clients, run):
     assert _sent_params(clients["kraken"]) == [{"validate": "true", "postOnly": True}]
 
 
-@pytest.mark.parametrize("params", ["", "{validate: false}", "{validate: 'true'}", "[validate]"])
+@pytest.mark.parametrize("params", ["", "{validate: false}", "{validate: 'true'}"])
 def test_unvalidated_kraken_trade_is_skipped(clients, run, caplog, params):
     """Only a boolean true sends a Kraken trade; other trades in the file proceed."""
     run(
@@ -139,6 +139,29 @@ def test_unvalidated_kraken_trade_is_skipped(clients, run, caplog, params):
     clients["binance"].create_order.assert_called_once()
     assert "SKIPPED: BTC/USDC on Kraken" in caplog.text
     assert "'validate: true'" in caplog.text
+
+
+@pytest.mark.parametrize("use_sandbox", [True, False])
+def test_kraken_trade_with_misspelled_params_is_skipped(clients, run, caplog, use_sandbox):
+    """Ignoring the field would place a real order instead of only checking it."""
+    misspelled = _trade("kraken", "{validate: true}").replace("params:", "parms:")
+
+    run(misspelled, _trade("kraken", "{validate: true}"), use_sandbox=use_sandbox)
+
+    assert _sent_params(clients["kraken"]) == [{"validate": "true"}]
+    warnings = [r.message for r in caplog.records if "SKIPPED" in r.message]
+    assert len(warnings) == 1
+    assert "Unknown field 'parms'" in warnings[0]
+
+
+def test_trade_with_merged_fields_is_placed(clients, run):
+    """The merge key itself does not count as an unknown field."""
+    base = _trade("binance").replace("- exchange", "- &base\n    exchange")
+
+    run(base, "  - {<<: *base, amount: 0.002}\n")
+
+    sent = [call.kwargs["amount"] for call in clients["binance"].create_order.call_args_list]
+    assert sent == [0.001, 0.002]
 
 
 @pytest.mark.parametrize(

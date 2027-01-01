@@ -414,6 +414,9 @@ INVALID_VALUES = [
     ),
     *(("max_price_deviation", value) for value in ("", "yes", "-0.01", ".nan", ".inf", "3%")),
     *(("params", value) for value in ("[]", "false", "postOnly")),
+    # Misspelled safety settings, which would otherwise be off.
+    ("max_price_deviaton", "0.03"),
+    ("parms", "{postOnly: true}"),
 ]
 
 

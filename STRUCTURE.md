@@ -52,6 +52,7 @@ A local `strategies/` folder and `.env` are private and ignored by Git.
 | Environment setting | `config.py`, with `get_env_int` for whole numbers |
 | Built-in coin | `COINGECKO_IDS` in `config.py` |
 | Field under `config` | `_CONFIG_FIELDS` and `parse_strategy_file`, and `ValidatedConfig` if execution needs it |
+| Field of a trade | `_TRADE_FIELDS` and `check_trade` in `core/validation.py` |
 | Check of a trade | `check_trade` in `core/validation.py`, which runs before both the funding check and execution |
 | Check that needs the exchange client | `_funding_need` and `_execute_trade` in `core/execution.py` |
 | Price instruction | `calculate_dynamic_price` |
