@@ -9,6 +9,17 @@ from crypto_dca.core.types import Number, Trade
 
 PRICE_INSTRUCTIONS = ("best_bid", "best_ask", "mid_price")
 
+_TRADE_FIELDS = (
+    "exchange",
+    "symbol",
+    "type",
+    "side",
+    "amount",
+    "price",
+    "max_price_deviation",
+    "params",
+)
+
 # With this CCXT setting, a market buy spends amount times price.
 MARKET_BUY_PRICE_SETTING = "createMarketBuyOrderRequiresPrice"
 
@@ -100,6 +111,13 @@ def check_trade(trade: Trade, coingecko_ids: Mapping[str, str]) -> Trade:
 
     Raise a ValueError that describes the first problem.
     """
+    # A misspelled field would otherwise be ignored, and a safety setting could be off unnoticed.
+    unknown = [reprlib.repr(field) for field in trade if field not in _TRADE_FIELDS]
+    if unknown:
+        raise ValueError(
+            f"Unknown field{'s' if len(unknown) > 1 else ''} {', '.join(unknown)}. "
+            + f"Expected {', '.join(_TRADE_FIELDS)}."
+        )
     exchange_id = trade.get("exchange")
     if not isinstance(exchange_id, str) or not is_supported_exchange(exchange_id):
         raise ValueError(f"Invalid or unsupported exchange ID '{exchange_id or ''}'.")
