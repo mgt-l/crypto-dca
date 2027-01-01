@@ -207,11 +207,12 @@ def parse_strategy_file(config_file: str) -> tuple[bool, Trades, dict[str, str],
     coingecko_ids = _merge_coingecko_ids(config.get('coingecko_ids', {}))
 
     credentials = _parse_credentials(config.get('credentials', {}))
-    # Probably a wrong exchange ID, whose trades would use the default keys.
+    # Probably a misspelled exchange here or in a trade, which could then use the default keys.
     for exchange_id in credentials.keys() - {str(trade.get('exchange')).lower() for trade in trades}:
         raise ValueError(
             f"Invalid 'credentials': no trade uses the exchange {exchange_id!r}. "
-            + "Correct or remove the entry."
+            + "Check the spelling of the entry and of the 'exchange' field in the trades. "
+            + "Remove the entry only if no trade should use these keys."
         )
 
     return use_sandbox, trades, coingecko_ids, credentials
