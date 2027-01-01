@@ -281,6 +281,15 @@ python -m basedpyright
 
 While the environment is active, `crypto-dca` runs the code from this repository. Run `deactivate` to leave it.
 
+After pulling changes, run `python -m pip install -e ".[test,dev]"` again to install what the repository now requires. About once a month, run these commands afterwards to also update pip and the other packages:
+
+```bash
+python -m pip install --upgrade pip
+python -m pip install --upgrade --upgrade-strategy eager --uploaded-prior-to P7D -e ".[test,dev]"
+```
+
+The second command skips releases younger than 7 days, in case one is broken or compromised. It does not change `basedpyright`, which is pinned in `pyproject.toml`, and keeps packages within the versions CCXT allows, even if `pip list --outdated` shows newer ones. Run the tests and the type check again afterwards.
+
 The tests mock all exchange and CoinGecko requests. They need no API keys. The whole suite runs in four parallel processes, except on GitHub. Use `python -m pytest -n 0` to run it in one, for example to use a debugger.
 
 To report a problem or propose a change, see [CONTRIBUTING.md](https://github.com/mgt-l/crypto-dca/blob/main/CONTRIBUTING.md).
